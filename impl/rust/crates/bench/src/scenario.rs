@@ -65,6 +65,9 @@ pub struct Scenario {
     /// Share of each device's points that declare an alarm (`meta.alarm`), so they still
     /// publish samples in grouped output.
     pub alarm_share: Option<f64>,
+    /// `[connector] report` policies to run, one run each: an inline table such as
+    /// `"{ max_interval = \"30m\" }"`, or `"none"` for no policy.
+    pub report: Option<OneOrMany<String>>,
     pub rates: Vec<f64>,
     pub window: Option<String>,
     pub warmup: Option<String>,
@@ -135,6 +138,8 @@ pub struct Run {
     pub group_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alarm_share: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report: Option<String>,
     pub window_s: f64,
     pub warmup_s: f64,
 }
@@ -180,6 +185,9 @@ impl Run {
         if let Some(g) = &self.group_by {
             let _ = write!(l, "-{}", g.replace(':', "-"));
         }
+        if let Some(r) = &self.report {
+            let _ = write!(l, "-report-{}", report_label(r));
+        }
         l
     }
 }
@@ -217,6 +225,15 @@ pub fn expand(s: &Scenario, o: &Overrides) -> Result<Vec<Run>, String> {
     for policy in policies.iter().flatten() {
         grouping_table(policy)?;
     }
+    let reports: Vec<Option<String>> = match &s.report {
+        Some(r) => r.values().into_iter().map(Some).collect(),
+        None => vec![None],
+    };
+    for r in reports.iter().flatten() {
+        if r != "none" && !r.trim_start().starts_with('{') {
+            return Err(format!("scenario {}: report '{r}': use an inline table or \"none\"", s.name));
+        }
+    }
     if s.group_by.is_some() && !matches!(s.output.as_deref(), Some("group" | "measurements")) {
         return Err(format!("scenario {}: group_by needs output = \"group\"", s.name));
     }
@@ -234,7 +251,11 @@ pub fn expand(s: &Scenario, o: &Overrides) -> Result<Vec<Run>, String> {
     for implementation in &impls {
         for &rate in &rates {
             for &inst in &instances {
-                for (res, policy) in resolutions.iter().flat_map(|r| policies.iter().map(move |p| (r, p))) {
+                let variants = resolutions
+                    .iter()
+                    .flat_map(|r| policies.iter().map(move |p| (r, p)))
+                    .flat_map(|(r, p)| reports.iter().map(move |rep| (r, p, rep)));
+                for (res, policy, report) in variants {
                     let (points, poll_s, push_rate) = if s.push {
                         let p = s.points.ok_or_else(|| format!("scenario {}: a pushed scenario needs points", s.name))?;
                         (p, 3600.0, Some(rate / s.devices as f64))
@@ -278,6 +299,7 @@ pub fn expand(s: &Scenario, o: &Overrides) -> Result<Vec<Run>, String> {
                         output: s.output.clone(),
                         group_by: policy.clone(),
                         alarm_share: s.alarm_share,
+                        report: report.clone(),
                         window_s: window.as_secs_f64(),
                         warmup_s: warmup.as_secs_f64().max(if s.push { 1.0 } else { poll_s }),
                     });
@@ -292,6 +314,19 @@ pub fn expand(s: &Scenario, o: &Overrides) -> Result<Vec<Run>, String> {
 /// generated config so a result line records what the connector used.
 const DEFAULT_MAX_INFLIGHT: usize = 4;
 const DEFAULT_MAX_INFLIGHT_TOTAL: usize = 32;
+
+/// A file-name-safe form of a `report` value: `{ max_interval = "30m" }` -> `max_interval-30m`.
+fn report_label(r: &str) -> String {
+    let mut out = String::new();
+    for c in r.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
 
 /// The `[connector] grouping` table of a scenario's `group_by` value.
 fn grouping_table(policy: &str) -> Result<String, String> {
@@ -332,6 +367,9 @@ pub fn write_configs(run: &Run, dir: &Path, broker_port: u16, endpoint: Option<&
         }
         if let Some(g) = &run.group_by {
             let _ = writeln!(t, "grouping = {}", grouping_table(g)?);
+        }
+        if let Some(r) = run.report.as_deref().filter(|r| *r != "none") {
+            let _ = writeln!(t, "report = {r}");
         }
         let _ = writeln!(t, "max_inflight = {}\nmax_inflight_total = {}", run.max_inflight, run.max_inflight_total);
         let _ = writeln!(t, "\n[mqtt]\nhost = \"127.0.0.1\"\nport = {broker_port}\n");
@@ -443,6 +481,26 @@ mod tests {
         assert_eq!(runs[0].push_rate_per_device, Some(100.0));
         let err = expand(&s, &Overrides { implementation: Some("c".into()), ..NONE }).unwrap_err();
         assert!(err.contains("no source times in C"), "{err}");
+    }
+
+    #[test]
+    fn report_policies_become_runs_and_config() {
+        let s = scenario(
+            "[[scenario]]\nname = \"r\"\npush = true\ndevices = 1\npoints = 10\n\
+             report = [\"none\", '{ max_interval = \"30m\" }']\nrates = [100]\n",
+        );
+        let runs = expand(&s, &Overrides { implementation: Some("c".into()), ..NONE }).unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].label(), "r-c-100-report-none");
+        assert_eq!(runs[1].label(), "r-c-100-report-max_interval-30m");
+        let dir = std::env::temp_dir().join(format!("tedge-dot-bench-report-{}", std::process::id()));
+        let none = std::fs::read_to_string(&write_configs(&runs[0], &dir, 1883, None).unwrap()[0]).unwrap();
+        assert!(!none.contains("report"), "{none}");
+        let set = std::fs::read_to_string(&write_configs(&runs[1], &dir, 1883, None).unwrap()[0]).unwrap();
+        assert!(set.contains("report = { max_interval = \"30m\" }\n"), "{set}");
+        let _ = std::fs::remove_dir_all(dir);
+        let bad = scenario("[[scenario]]\nname = \"b\"\ndevices = 1\npoll_interval = \"1s\"\nreport = \"30m\"\nrates = [1]\n");
+        assert!(expand(&bad, &NONE).is_err());
     }
 
     #[test]

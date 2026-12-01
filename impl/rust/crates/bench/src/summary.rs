@@ -102,6 +102,9 @@ pub fn markdown(lines: &[Value], restricted: &[(String, String)]) -> String {
         if let Some(r) = get(l, "params.ts_resolution").and_then(Value::as_str) {
             variant.push(format!("ts_resolution {r}"));
         }
+        if let Some(r) = get(l, "params.report").and_then(Value::as_str) {
+            variant.push(format!("report {r}"));
+        }
         let key = (text(l, "scenario"), num(l, "target_rate").unwrap_or(0.0) as u64, variant.join(", "));
         groups.entry(key).or_default().entry(text(l, "impl")).or_default().push(l);
     }

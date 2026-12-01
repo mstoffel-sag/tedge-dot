@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 34ae3d2903c12fa48b997c949d916f22d03afb7b360052ce7f1b3324861940bb # shrinks to policies = [0, 0, 4, 0], script = [Offer { point: 2, value: 0, bad: false }, Replay { point: 2, value: -1, src_ms: 1 }, Advance(399), Advance(576), Advance(1025), Advance(300)]
+cc 7087628f76301af49cb07019c8b20396dccd209eb6ffe7c37982f6867b580e36 # shrinks to policies = [7, 0, 7, 7], script = [Advance(502), Advance(998), Replay { point: 2, value: 0, src_ms: 1 }, Advance(961), Advance(930), Advance(109), Advance(251), Advance(549), Advance(519), Advance(605), Advance(576)]
