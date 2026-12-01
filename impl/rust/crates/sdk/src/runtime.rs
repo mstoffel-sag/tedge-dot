@@ -740,6 +740,7 @@ pub async fn run_until_reloadable(
                 let device = config.devices[device_index].name.clone();
                 on_poll_result(
                     &device, result, &client, &config, &mut links, &mut publisher, &mut reporter,
+                    &subscribed,
                     &mut point_health, &mut reconnects, &meta_index,
                 ).await;
             }
@@ -764,6 +765,7 @@ pub async fn run_until_reloadable(
                 let device = config.devices[device_index].name.clone();
                 on_poll_result(
                     &device, result, &client, &config, &mut links, &mut publisher, &mut reporter,
+                    &subscribed,
                     &mut point_health, &mut reconnects, &meta_index,
                 ).await;
                 // A read that took longer than its points' interval left them due: read them
@@ -814,6 +816,7 @@ pub async fn run_until_reloadable(
                     let result = stamped(bounded(limits, "read", connector.read_points(&device, &points)).await);
                     on_poll_result(
                         &device, result, &client, &config, &mut links, &mut publisher, &mut reporter,
+                    &subscribed,
                         &mut point_health, &mut reconnects, &meta_index,
                     ).await;
                 }
@@ -873,7 +876,7 @@ pub async fn run_until_reloadable(
                         point_health.note(&device, &samples, true);
                     }
                     for s in samples {
-                        for mut s in reporter.offer(map_sample(s, &meta_index)) {
+                        for mut s in reporter.offer(map_sample(s, &meta_index), &subscribed) {
                             publisher.reading(&client, &mut s, &meta_index).await;
                         }
                     }
@@ -964,7 +967,7 @@ pub async fn run_until_reloadable(
                 while let Some(mut sample) = next.take() {
                     stamp(std::slice::from_mut(&mut sample), delivered);
                     point_health.note(&sample.device.clone(), std::slice::from_ref(&sample), false);
-                    for mut sample in reporter.offer(map_sample(sample, &meta_index)) {
+                    for mut sample in reporter.offer(map_sample(sample, &meta_index), &subscribed) {
                         publisher.reading(&client, &mut sample, &meta_index).await;
                     }
                     taken += 1;
@@ -1095,6 +1098,7 @@ async fn on_poll_result(
     links: &mut LinkTracker,
     publisher: &mut Publisher,
     reporter: &mut Reporter,
+    subscribed: &HashSet<(usize, String)>,
     point_health: &mut PointHealth,
     reconnects: &mut HashMap<String, ReconnectEntry>,
     meta_index: &MetaIndex,
@@ -1119,7 +1123,7 @@ async fn on_poll_result(
         .then(|| samples.iter().find_map(|s| s.error.clone()))
         .flatten();
     for s in samples {
-        for mut s in reporter.offer(map_sample(s, meta_index)) {
+        for mut s in reporter.offer(map_sample(s, meta_index), subscribed) {
             publisher.reading(client, &mut s, meta_index).await;
         }
     }
@@ -1212,7 +1216,7 @@ pub async fn run_stdout_until(
                         split_link_lost(stamped(bounded(limits, "read", connector.read_points(&device, &points)).await));
                     for s in samples.iter_mut() {
                         s.device = device.clone();
-                        for mut s in reporter.offer(map_sample(s.clone(), &meta_index)) {
+                        for mut s in reporter.offer(map_sample(s.clone(), &meta_index), &subscribed) {
                             print_sample(&mut s, &mut seq_counters, &meta_index);
                         }
                     }
@@ -1277,7 +1281,7 @@ pub async fn run_stdout_until(
                         }
                     }
                     for s in reporter.heartbeat_result(caps.protocol, &device, &points, result) {
-                        for mut s in reporter.offer(map_sample(s, &meta_index)) {
+                        for mut s in reporter.offer(map_sample(s, &meta_index), &subscribed) {
                             print_sample(&mut s, &mut seq_counters, &meta_index);
                         }
                     }
@@ -1350,7 +1354,7 @@ pub async fn run_stdout_until(
             Some(sample) = sample_rx.recv() => {
                 let mut sample = sample;
                 stamp(std::slice::from_mut(&mut sample), OffsetDateTime::now_utc());
-                for mut sample in reporter.offer(map_sample(sample, &meta_index)) {
+                for mut sample in reporter.offer(map_sample(sample, &meta_index), &subscribed) {
                     print_sample(&mut sample, &mut seq_counters, &meta_index);
                 }
             }
@@ -1416,16 +1420,22 @@ impl Reporter {
 
     /// The samples to publish now for this reading: none, the reading, or, for a replayed one, a
     /// held reading whose interval ended in source time first (§5.3).
-    fn offer(&mut self, sample: Sample) -> Vec<Sample> {
+    /// `subscribed` tells whether the point is pushed, and so whether its heartbeat is read on
+    /// demand (see [`due`](Self::due)).
+    fn offer(&mut self, sample: Sample, subscribed: &HashSet<(usize, String)>) -> Vec<Sample> {
         let now = self.now();
-        self.offer_at(sample, now)
+        self.offer_at(sample, now, subscribed)
     }
 
-    fn offer_at(&mut self, sample: Sample, now: Duration) -> Vec<Sample> {
+    fn offer_at(&mut self, sample: Sample, now: Duration, subscribed: &HashSet<(usize, String)>) -> Vec<Sample> {
         let key = (sample.device.clone(), sample.point.clone());
         let Some(state) = self.states.get_mut(&key) else {
             return vec![sample];
         };
+        let pushed = self
+            .points
+            .get(&key)
+            .is_some_and(|(device_index, _)| subscribed.contains(&(*device_index, key.1.clone())));
         let obs = Obs::of(&sample);
         let quality = sample.quality;
         let mut replayed_at = None;
@@ -1450,10 +1460,9 @@ impl Reporter {
             Some(src) => state.offer_replayed(sample, obs, quality, src, now),
             None => state.offer(sample, obs, quality, now).into_iter().collect(),
         };
-        // The offer may have held the reading, armed a debounce or started a replay. Whether the
-        // point is pushed is not known here, so its heartbeat is assumed armed: an earlier bound
-        // only costs a pass, and that pass computes it with the real push state.
-        if let Some(at) = state.next_due(true) {
+        // The offer may have held the reading, armed a debounce or started a replay. A polled
+        // point's heartbeat is its next poll, so only a pushed one's pulls the bound in.
+        if let Some(at) = state.next_due(pushed) {
             self.next = self.next.min(at);
         }
         out
@@ -4436,7 +4445,7 @@ protocol_address = {}
         );
         assert_eq!(failed.len(), 2);
         assert!(failed.iter().all(|s| s.quality == Quality::Bad && s.error.is_some()));
-        assert!(failed.into_iter().all(|s| !reporter.offer(s).is_empty()));
+        assert!(failed.into_iter().all(|s| !reporter.offer(s, &HashSet::new()).is_empty()));
 
         // `Unsupported` (or no sample for a point) means the point cannot be read on demand.
         assert!(reporter
@@ -4576,7 +4585,7 @@ protocol_address = {}
                         if replaying(&reporter, *point) {
                             seen.live_ends += 1;
                         }
-                        for s in reporter.offer_at(reading(&refs[*point], *value, *bad, None), now) {
+                        for s in reporter.offer_at(reading(&refs[*point], *value, *bad, None), now, &subscribed) {
                             batch.push(format!("offer {} {:?}", s.point, s.value));
                         }
                     }
@@ -4585,7 +4594,7 @@ protocol_address = {}
                             seen.replays += 1;
                         }
                         src += Duration::from_millis(*src_ms as u64);
-                        for s in reporter.offer_at(reading(&refs[*point], *value, false, Some(src)), now) {
+                        for s in reporter.offer_at(reading(&refs[*point], *value, false, Some(src)), now, &subscribed) {
                             batch.push(format!("replay {} {:?} {:?}", s.point, s.value, s.source_ts));
                         }
                     }
@@ -4621,7 +4630,7 @@ protocol_address = {}
                         } else {
                             let bad = decide(step, k, 9, BAD_READING);
                             let sample = reading(&refs[k], ((step / 5 + k * 3) % 4) as i8, bad, None);
-                            for s in reporter.offer_at(sample, now) {
+                            for s in reporter.offer_at(sample, now, &subscribed) {
                                 batch.push(format!("heartbeat {} {:?}", s.point, s.value));
                             }
                         }
@@ -4693,6 +4702,23 @@ protocol_address = {}
             assert_eq!(reads.values().map(Vec::len).sum::<usize>(), POINTS, "readable again, asked at 12 s");
         }
 
+        /// A polled point's heartbeat is its next poll, so its readings leave the bound alone; a
+        /// pushed point's heartbeat read is due max_interval after its reading.
+        #[test]
+        fn only_a_pushed_reading_pulls_the_bound_in() {
+            let mut reporter = reporter_for(&[3, 3, 3, 3]); // a heartbeat every 2 s
+            let p0 = reporter.points[&("srv".to_string(), "p0".to_string())].1.clone();
+            let secs = Duration::from_secs;
+            let polled: HashSet<(usize, String)> = HashSet::new();
+            reporter.due_at(secs(1), &polled);
+            assert_eq!(reporter.next, Duration::MAX, "nothing pushed, nothing to read on demand");
+            reporter.offer_at(reading(&p0, 1, false, None), secs(1), &polled);
+            assert_eq!(reporter.next, Duration::MAX, "a polled reading leaves the bound alone");
+            let pushed: HashSet<(usize, String)> = [(0, "p0".to_string())].into();
+            reporter.offer_at(reading(&p0, 2, false, None), secs(1), &pushed);
+            assert_eq!(reporter.next, secs(3), "a pushed one's heartbeat read is due 2 s later");
+        }
+
         /// The comparison must not be vacuous: with these policies the bound does let ticks go by.
         #[test]
         fn the_bound_skips_most_passes() {
@@ -4749,12 +4775,12 @@ protocol_address = {}
         let mut published = 0;
         for i in 0..30 {
             let ts = start + time::Duration::seconds(i);
-            published += reporter.offer(sample(i as f64, Some(ts), true)).len();
+            published += reporter.offer(sample(i as f64, Some(ts), true), &HashSet::new()).len();
         }
         assert_eq!(published, 3);
 
         // Without a source time the sample is live: held behind the interval on the runtime clock.
-        assert!(reporter.offer(sample(99.0, None, true)).is_empty());
+        assert!(reporter.offer(sample(99.0, None, true), &HashSet::new()).is_empty());
         assert!(reporter.unstamped_replays.contains(&("pi".to_string(), "temp".to_string())));
     }
 
