@@ -25,6 +25,8 @@ export interface PickerContext {
   text: string;
   /** For a connector file: the device the points go to. */
   device?: string;
+  /** The gateway the editor was opened for, so it comes back with it. */
+  gatewayId?: string;
 }
 
 /** The part of a stored namespace file these helpers need. */

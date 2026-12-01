@@ -204,3 +204,29 @@ SHALL count as OPC UA.
 #### Scenario: Scans of another protocol
 - **WHEN** a device `plc-7` has an OPC UA scan and a CANopen scan, and a user selects *Add points from namespace* on `plc-7` in an OPC UA connector file
 - **THEN** the picker offers only the OPC UA scan
+
+### Requirement: Scan with the connector paused
+The scan dialog SHALL offer to pause the device's connector during the scan, and SHALL offer to
+scan again with it paused when a scan failed because the server had no session left.
+
+#### Scenario: Busy controller
+- **WHEN** a scan fails with `BadTooManySessions`
+- **THEN** the dialog explains it and offers *Scan with the connector paused*, which repeats the scan with the same scope and `pause_connector`
+
+### Requirement: Save and send
+The editor SHALL say that saving changes only the repository, and SHALL offer *Save and send*, which
+saves and opens the send dialog for the saved entry, preset to the gateway the editor was opened
+for (from its OT connectors tab, or from a scan of that gateway).
+
+#### Scenario: Points added for a scanned device
+- **WHEN** a user adds points from a scan of ThinEdgeChicago and selects *Save and send*
+- **THEN** the entry is saved and sent to ThinEdgeChicago, with the point libraries it needs
+
+### Requirement: Secrets on screen
+The plugin SHALL hide the values of passwords, tokens and communities on screen until the user
+shows them: masked form fields, a blurred TOML view, and masked previews. It SHALL say that the
+file keeps them as plain text and point to `password_file`.
+
+#### Scenario: OPC UA password
+- **WHEN** a connector file has `password = "..."` in a device's `protocol_address`
+- **THEN** the form shows a masked field with a show button, the TOML view blurs the value, and the OT connectors tab's preview shows dots

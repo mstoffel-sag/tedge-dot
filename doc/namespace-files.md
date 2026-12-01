@@ -61,6 +61,7 @@ the **gateway** and names the device:
 | `include`, `exclude` | none | Browse-path globs: `*` within a name, `**` across levels. |
 | `type` | `Variable,Method` | Node classes to keep; the objects above them are always kept. |
 | `max_children` | none | Children read per node; a node with more is marked truncated. |
+| `pause_connector` | `false` | Stop the device's connector while the scan runs; see [Servers with few sessions](#servers-with-few-sessions). |
 
 The script finds the connector file that defines the device, and runs
 `opcua-scan browse --tedge-dot-config <file> --device <device> --output tedge-dot-namespace`.
@@ -92,6 +93,7 @@ The script reads these from its environment, which a systemd drop-in for `tedge-
 | `TEDGE_DOT_SCAN_TIMEOUT` | `540` | Seconds the scan may run. The template allows the operation 600. |
 | `TEDGE_DOT_SCAN_MAX_BYTES` | `52428800` (50 MB) | Largest compressed file the gateway uploads. |
 | `OT_CONFIG_DIR` | `/etc/tedge/plugins/ot` | Where the connector files are. |
+| `TEDGE_DOT_SCAN_PAUSE_WAIT` | `5` | With `pause_connector`: seconds between setting the connector file aside and scanning. |
 
 ### When a scan fails
 
@@ -107,8 +109,24 @@ The operation fails with one line that says why, and nothing is uploaded:
   `TEDGE_DOT_SCAN_MAX_BYTES`: narrow it with `include` or `depth`;
 - the upload to Cumulocity fails.
 
-The scan opens a second session next to the connector's. A server that allows only one session per
-client refuses it; stop the connector for the scan, or raise the server's limit.
+### Servers with few sessions
+
+The scan opens a second session next to the connector's. Small controllers allow only a few
+sessions; one that has none left refuses the scan with `BadTooManySessions`, and the failure
+reason suggests `pause_connector`. In the plugin, select **Scan with the connector paused**, or
+switch on **Pause the connector during the scan** before scanning.
+
+With `"pause_connector": true` the script renames the device's connector file to
+`<file>.toml.paused-for-scan`. tedge-dot notices that the file is gone and stops that connector,
+which closes its session; its other connectors keep running. After `TEDGE_DOT_SCAN_PAUSE_WAIT`
+seconds the scan runs with the set-aside file, and as soon as it ends, successfully or not, the
+script renames the file back and tedge-dot starts the connector again. The device's values have a
+gap of the scan's duration plus a few seconds. If a new version of the file is deployed while the
+scan runs, that version stays and the set-aside one is deleted.
+
+This needs tedge-dot to reload on its own (0.0.13 or later, without `--no-watch`). If the gateway
+stops in the middle of a scan, the file stays set aside, and a scan of that device fails with a
+message that names it: rename it back to `.toml`.
 
 ## Scan from a laptop
 

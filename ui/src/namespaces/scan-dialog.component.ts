@@ -3,7 +3,7 @@ import { IManagedObject, InventoryService } from '@c8y/client';
 import { CoreModule } from '@c8y/ngx-components';
 import { BsModalRef } from 'ngx-bootstrap/modal';
 
-import { type ExistingScan, type ScanScope, canScan, currentScan, scanDevices, scopeProblem } from '../shared/namespace-scan';
+import { type ExistingScan, type ScanScope, canScan, currentScan, needsPause, scanDevices, scopeProblem } from '../shared/namespace-scan';
 import { NamespaceService } from '../shared/namespace.service';
 import { scanGatewaysQuery } from '../shared/queries';
 
@@ -112,6 +112,16 @@ const NODE_CLASSES = ['Variable', 'Method', 'Object'];
               </div>
               <c8y-messages [helpMessage]="'The objects above them are always kept.' | translate"></c8y-messages>
             </c8y-form-group>
+            <c8y-form-group>
+              <label class="c8y-switch">
+                <input type="checkbox" [(ngModel)]="scope.pauseConnector" />
+                <span></span>
+                <span>{{ 'Pause the connector during the scan' | translate }}</span>
+              </label>
+              <c8y-messages
+                [helpMessage]="'For servers that allow only a few sessions, such as small PLCs: this device\\'s connector stops while the scan runs and starts again right after it, so its values have a gap. Other connectors keep running.' | translate"
+              ></c8y-messages>
+            </c8y-form-group>
             @if (problem(); as p) {
               <div class="alert alert-warning" role="alert">{{ p }}</div>
             }
@@ -126,6 +136,11 @@ const NODE_CLASSES = ['Variable', 'Method', 'Object'];
         }
         @case ('error') {
           <div class="alert alert-danger" role="alert">{{ error() }}</div>
+          @if (pauseHelps()) {
+            <p>
+              {{ 'The server has no session left for the scan while the connector is connected. Scanning with the connector paused frees its session; this device\\'s values have a gap while the scan runs.' | translate }}
+            </p>
+          }
         }
       }
     </div>
@@ -136,6 +151,9 @@ const NODE_CLASSES = ['Variable', 'Method', 'Object'];
       } @else if (state() === 'done') {
         <button type="button" class="btn btn-default" (click)="close()">{{ 'Close' | translate }}</button>
         <button type="button" class="btn btn-primary" (click)="open()">{{ 'Create from namespace' | translate }}</button>
+      } @else if (state() === 'error' && pauseHelps()) {
+        <button type="button" class="btn btn-default" (click)="close()">{{ 'Close' | translate }}</button>
+        <button type="button" class="btn btn-primary" (click)="scanPaused()">{{ 'Scan with the connector paused' | translate }}</button>
       } @else {
         <button type="button" class="btn btn-default" (click)="close()">{{ 'Close' | translate }}</button>
       }
@@ -169,6 +187,8 @@ export class ScanDialogComponent implements OnInit {
   readonly error = signal('');
   readonly resultId = signal<string | undefined>(undefined);
   readonly problem = signal<string | undefined>(undefined);
+  /** Whether the failed scan would likely work with the connector paused. */
+  readonly pauseHelps = signal(false);
   readonly canStart = computed(() => !!this.picked() && !!this.device());
   /** The picked gateway's namespace files, to tell when the device already has one. */
   readonly stored = signal<ExistingScan[]>([]);
@@ -227,9 +247,18 @@ export class ScanDialogComponent implements OnInit {
       this.state.set('done');
       this.onScanned?.(id);
     } catch (e) {
-      this.error.set(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      this.error.set(message);
+      this.pauseHelps.set(needsPause(message, scope));
       this.state.set('error');
     }
+  }
+
+  /** Scan again with the same scope, the connector paused. */
+  scanPaused(): void {
+    this.scope = { ...this.scope, pauseConnector: true };
+    this.pauseHelps.set(false);
+    void this.start();
   }
 
   openExisting(id: string): void {

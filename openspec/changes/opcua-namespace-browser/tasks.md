@@ -38,6 +38,10 @@
 - [x] 5.5 Point panel: proposed point fields, edit one or many, clash markers, checked count; target choice (new library, existing library, device of a connector entry) that opens the editor with the result unsaved. Verify the scenarios of "Result of the picker" and "Editing an existing target" by hand.
 - [x] 5.6 Update `ui/README.md` (what you get, requirements: opcua-scan on the gateway) and the plugin description in `package.json`. Verify `npm test`, `npm run typecheck` and `npm run build` pass.
 
+- [x] 5.7 Scan with the connector paused: `pause_connector` in the scan script (set the connector file aside, put it back on every exit, a newer file wins, a `BadTooManySessions` hint) and in the dialog (switch, and *Scan with the connector paused* after that failure). Verify `operations/tests/test_scan_address_space.sh` and a scan of the Kassow controller on ThinEdgeChicago.
+- [x] 5.8 *Save and send* in the editor, preset to the gateway it was opened for (OT connectors tab, scan's gateway, back from the picker), and the note that Save alone changes no gateway.
+- [x] 5.9 Secrets on screen: masked password fields with a show button, blurred values in the TOML view with *Show passwords*, masked repository preview on the OT connectors tab (`ui/src/shared/secrets.ts`).
+
 ## 6. Documentation and release
 
 - [x] 6.1 Update `doc/c8y-connector-files.md` with "Building points from a namespace scan" and link `doc/namespace-files.md`; update the site guides that cover the OT connectors plugin and OPC UA point libraries. Verify the site build passes and the new page is reachable from the navigation.

@@ -861,7 +861,7 @@ export class NamespacePickerComponent {
             description: `From the namespace of ${from}`,
             note: `A new library with ${plural(result.points.length, 'point')} from the namespace of ${from}. Not saved yet.`,
           });
-          void this.router.navigate(['/ot-connectors', 'new-library']);
+          void this.router.navigate(['/ot-connectors', 'new-library'], this.metadata?.gatewayId ? { queryParams: { gateway: this.metadata.gatewayId } } : {});
           return;
         }
         case 'library': {
@@ -903,7 +903,9 @@ export class NamespacePickerComponent {
       text: written.text,
       note: `${what} Not saved yet.${written.keptLayout ? '' : ' The file could not keep its layout and comments, so it was written anew; check it before saving.'}`,
     });
-    void this.router.navigate(['/ot-connectors', entryId]);
+    // The scan's gateway is where the editor's Save and send puts the file.
+    const gateway = this.metadata?.gatewayId;
+    void this.router.navigate(['/ot-connectors', entryId], gateway ? { queryParams: { gateway } } : {});
   }
 
   /**
@@ -926,7 +928,11 @@ export class NamespacePickerComponent {
         : undefined,
     });
     this.pickerContext.clear();
-    void this.router.navigate(['/ot-connectors', context.entryId ?? (context.kind === 'library' ? 'new-library' : 'new')]);
+    const gateway = context.gatewayId ?? this.metadata?.gatewayId;
+    void this.router.navigate(
+      ['/ot-connectors', context.entryId ?? (context.kind === 'library' ? 'new-library' : 'new')],
+      gateway ? { queryParams: { gateway } } : {}
+    );
   }
 
   cancel(): void {

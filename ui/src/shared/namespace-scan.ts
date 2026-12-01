@@ -17,6 +17,11 @@ export interface ScanScope {
   /** Node classes, e.g. `Variable,Method`. */
   types?: string[];
   maxChildren?: string;
+  /**
+   * Stop the device's connector while the scan runs (`pause_connector`), for servers that have
+   * no session left for a second client.
+   */
+  pauseConnector?: boolean;
 }
 
 /** Lines of a text field, trimmed, without empty ones. */
@@ -52,7 +57,16 @@ export function scanFragment(device: string, scope: ScanScope): Record<string, u
   if (exclude.length) fragment['exclude'] = exclude;
   if (scope.types?.length) fragment['type'] = scope.types.join(',');
   if (scope.maxChildren?.trim()) fragment['max_children'] = Number(scope.maxChildren.trim());
+  if (scope.pauseConnector) fragment['pause_connector'] = true;
   return fragment;
+}
+
+/**
+ * Whether a scan failed because the server had no session left for it (BadTooManySessions), so
+ * scanning again with the connector paused can help.
+ */
+export function needsPause(failure: string | undefined, scope: ScanScope): boolean {
+  return !scope.pauseConnector && /BadTooManySessions/.test(failure ?? '');
 }
 
 /** The operation for a gateway. */

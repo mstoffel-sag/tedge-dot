@@ -8,6 +8,7 @@ import { gettext } from '@c8y/ngx-components/gettext';
 import { EditorComponent, loadMonacoEditor } from '@c8y/ngx-components/editor';
 import { RepositoryService, RepositoryType, SharedRepositoryModule } from '@c8y/ngx-components/repository/shared';
 import type * as Monaco from 'monaco-editor';
+import { BsModalService } from 'ngx-bootstrap/modal';
 
 import { PROTOCOL_IDS, emitToml, newConfig, type Config, type ProtocolId } from '../generated/config-builder';
 import { ConnectorOperationsService } from '../shared/connector-operations.service';
@@ -27,11 +28,13 @@ import {
 } from '../shared/naming';
 import { PendingFileService } from '../shared/pending-file.service';
 import { PickerContextService } from '../shared/picker-context.service';
+import { secretRanges } from '../shared/secrets';
 import { emitLibraryToml, writeKeepingLayout } from '../shared/toml-write';
 import { TOML_LANGUAGE_ID, tomlLanguage } from '../shared/toml-language';
 import { type ValidationResult, describePointer, isValid, validateConnectorFile, validateLibraryFile } from '../shared/validation';
 import { ConnectorFormComponent } from './connector-form.component';
 import { LibraryFormComponent } from './library-form.component';
+import { SendToGatewayComponent } from './send-to-gateway.component';
 import { ValidIfDirective } from './valid-if.directive';
 
 const MARKER_OWNER = 'tedge-dot';
@@ -181,6 +184,18 @@ const MARKER_OWNER = 'tedge-dot';
               }
             }
           } @else {
+            @if (hasSecrets()) {
+              <div class="d-flex a-i-center gap-8 m-b-8">
+                <label class="c8y-switch m-b-0">
+                  <input type="checkbox" [checked]="showSecrets()" (change)="showSecrets.set(!showSecrets())" />
+                  <span></span>
+                  <span>{{ 'Show passwords' | translate }}</span>
+                </label>
+                <span class="text-muted small">
+                  {{ 'This file holds passwords as plain text. A password_file on the gateway keeps them out of the file.' | translate }}
+                </span>
+              </div>
+            }
             <c8y-form-group class="tdot-editor">
               <label class="sr-only" for="tdot-toml">{{ 'TOML' | translate }}</label>
               <c8y-editor
@@ -226,6 +241,14 @@ const MARKER_OWNER = 'tedge-dot';
               ? 'To save, give the entry a name and a valid library name, and fix the problems listed above.'
               : 'To save, give the entry a name and a valid file name, and fix the problems listed above.') | translate }}
           </span>
+        } @else {
+          <span class="text-muted small">
+            @if (gateway(); as g) {
+              {{ 'Save stores the file in the repository only; Save and send also puts it on' | translate }} {{ g['name'] }}.
+            } @else {
+              {{ 'Save stores the file in the repository only: gateways keep their copy until you send it.' | translate }}
+            }
+          </span>
         }
         <div class="m-l-auto">
           <button class="btn btn-default" type="button" [title]="'Cancel' | translate" (click)="cancel()">{{ 'Cancel' | translate }}</button>
@@ -240,12 +263,26 @@ const MARKER_OWNER = 'tedge-dot';
           >
             {{ 'Save' | translate }}
           </button>
+          <button
+            class="btn btn-primary"
+            type="button"
+            [class.btn-pending]="saving()"
+            [attr.aria-busy]="saving()"
+            [title]="sendLabel() | translate"
+            [disabled]="!canSave() || saving()"
+            (click)="save(true)"
+          >
+            {{ sendLabel() | translate }}
+          </button>
         </div>
       </div>
     </div>
   `,
   styles: [
     `
+      :host ::ng-deep .tdot-secret {
+        filter: blur(5px);
+      }
       .tdot-editor c8y-editor {
         display: block;
         height: max(360px, 55vh);
@@ -264,6 +301,7 @@ export class ConnectorEditorComponent {
   private readonly pending = inject(PendingFileService);
   private readonly pickerContext = inject(PickerContextService);
   private readonly ops = inject(ConnectorOperationsService);
+  private readonly bsModal = inject(BsModalService);
 
   readonly protocols = PROTOCOL_IDS;
   readonly editorOptions: Monaco.editor.IStandaloneEditorConstructionOptions = {
@@ -309,6 +347,17 @@ export class ConnectorEditorComponent {
   /** Where handed content came from, e.g. points from a namespace file; until it is saved. */
   readonly handedNote = signal<string | undefined>(undefined);
   readonly view = signal<'form' | 'toml'>('form');
+  /** Where the TOML view's secrets are (blurred until shown). */
+  readonly secrets = computed(() => secretRanges(this.content()));
+  readonly hasSecrets = computed(() => this.secrets().length > 0);
+  readonly showSecrets = signal(false);
+  private secretDecorations?: Monaco.editor.IEditorDecorationsCollection;
+  /**
+   * The gateway the editor was opened for (`?gateway=<id>`: from a gateway's OT connectors tab,
+   * or a scan of that gateway): Save and send puts the file there without asking.
+   */
+  readonly gateway = signal<IManagedObject | undefined>(undefined);
+  readonly sendLabel = computed(() => (this.gateway() ? gettext('Save and send') : gettext('Save and send…')));
 
   readonly heading = computed(() =>
     this.isNew()
@@ -377,6 +426,7 @@ export class ConnectorEditorComponent {
 
   constructor() {
     effect(() => this.applyMarkers(this.result()));
+    effect(() => this.applySecretMask(this.showSecrets() ? [] : this.secrets()));
     // An uploaded file's name is checked at once: c8y-form-group marks only a touched field.
     effect(() => {
       if (this.fileTouched()) {
@@ -386,6 +436,24 @@ export class ConnectorEditorComponent {
     void this.loadCatalog();
     // The router keeps this component when only the id changes, e.g. from an entry to "new".
     this.route.paramMap.pipe(takeUntilDestroyed()).subscribe(params => void this.load(params.get('id')));
+    this.route.queryParamMap.pipe(takeUntilDestroyed()).subscribe(params => void this.loadGateway(params.get('gateway')));
+  }
+
+  private async loadGateway(id: string | null): Promise<void> {
+    if (!id) {
+      this.gateway.set(undefined);
+      return;
+    }
+    if (String(this.gateway()?.id) === id) {
+      return;
+    }
+    try {
+      const { data } = await this.inventory.detail(id);
+      this.gateway.set(data);
+    } catch {
+      // Without the gateway, Save and send asks for one.
+      this.gateway.set(undefined);
+    }
   }
 
   private async load(id: string | null): Promise<void> {
@@ -480,6 +548,7 @@ export class ConnectorEditorComponent {
       deviceType: this.deviceType(),
       text: this.content(),
       device,
+      gatewayId: this.gateway() ? String(this.gateway()!.id) : undefined,
     });
     void this.router.navigate(['/ot-connectors', 'namespace'], { queryParams: { from: 'editor' } });
   }
@@ -572,6 +641,22 @@ export class ConnectorEditorComponent {
       monaco.editor.setModelLanguage(model, TOML_LANGUAGE_ID);
     }
     this.applyMarkers(this.result());
+    this.secretDecorations = editor.createDecorationsCollection();
+    this.applySecretMask(this.showSecrets() ? [] : this.secrets());
+  }
+
+  /** Blurs the values of passwords and tokens in the TOML view; the text itself is unchanged. */
+  private applySecretMask(ranges: ReturnType<typeof secretRanges>): void {
+    if (!this.monaco || !this.secretDecorations) {
+      return;
+    }
+    const monaco = this.monaco;
+    this.secretDecorations.set(
+      ranges.map(r => ({
+        range: new monaco.Range(r.line, r.start, r.line, r.end),
+        options: { inlineClassName: 'tdot-secret', stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges },
+      }))
+    );
   }
 
   private applyMarkers(result: ValidationResult): void {
@@ -602,7 +687,11 @@ export class ConnectorEditorComponent {
     void this.router.navigate(['/ot-connectors']);
   }
 
-  async save(): Promise<void> {
+  /**
+   * Stores the file in the repository. With `send`, then puts it on the editor's gateway, or asks
+   * for one: saving alone changes no gateway.
+   */
+  async save(send = false): Promise<void> {
     if (!this.canSave()) {
       return;
     }
@@ -612,7 +701,7 @@ export class ConnectorEditorComponent {
     const type = this.entry()?.['configurationType'] ?? (library ? libraryTypeOf(this.libraryProtocol(), name) : typeOf(name));
     try {
       const file = new File([this.content()], `${name}.toml`, { type: 'text/plain' });
-      await this.repository.create(
+      const saved = (await this.repository.create(
         {
           version: this.name().trim(),
           description: this.description().trim(),
@@ -622,9 +711,16 @@ export class ConnectorEditorComponent {
         },
         RepositoryType.CONFIGURATION,
         this.entry()
-      );
+      )) as unknown as IManagedObject;
       this.alert.success(library ? gettext('Point library saved.') : gettext('Connector file saved.'));
       void this.router.navigate(['/ot-connectors']);
+      if (send) {
+        this.bsModal.show(SendToGatewayComponent, {
+          initialState: { entry: saved, device: this.gateway() },
+          class: 'modal-lg',
+          ignoreBackdropClick: true,
+        });
+      }
     } catch (e) {
       this.alert.addServerFailure(e);
     } finally {

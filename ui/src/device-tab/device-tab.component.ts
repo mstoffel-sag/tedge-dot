@@ -21,6 +21,7 @@ import { BsModalService } from 'ngx-bootstrap/modal';
 import { SendToGatewayComponent } from '../connectors/send-to-gateway.component';
 import { NamespacesCardComponent } from '../namespaces/namespaces-card.component';
 import { connectorTypes, libraryTypes } from '../shared/gateway';
+import { maskSecrets } from '../shared/secrets';
 
 /**
  * The OT connectors tab of a thin-edge.io gateway: Device Management's Configuration tab, limited
@@ -260,7 +261,8 @@ export class DeviceTabComponent implements OnInit {
       try {
         const text = await this.repository.getBinaryText(entry['url'], { allowExternal: false });
         if (this.selectedEntry()?.id === entry.id) {
-          this.repositorySnapshot.set({ ...snapshot, binary: text });
+          // Shown masked: the preview is read-only, and sending uses the stored file, not this text.
+          this.repositorySnapshot.set({ ...snapshot, binary: maskSecrets(text) });
         }
       } catch {
         // The preview shows the entry without content.
@@ -269,7 +271,8 @@ export class DeviceTabComponent implements OnInit {
   }
 
   editEntry(entry: IManagedObject): void {
-    void this.router.navigate(['/ot-connectors', entry.id]);
+    // The editor's Save and send then puts the file on this gateway.
+    void this.router.navigate(['/ot-connectors', entry.id], { queryParams: { gateway: this.device().id } });
   }
 
   async reload(): Promise<void> {

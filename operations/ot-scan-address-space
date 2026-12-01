@@ -8,7 +8,10 @@
 #      [connector] protocol = "opcua" and a [[device]] of that name),
 #   2. runs `opcua-scan browse --tedge-dot-config <file> --device <device>
 #      --output tedge-dot-namespace`, so the scan connects with the device's own endpoint,
-#      security, user, password file and the connector's PKI directory,
+#      security, user, password file and the connector's PKI directory. With
+#      "pause_connector": true the file is set aside as <file>.paused-for-scan while the scan
+#      runs, so tedge-dot stops that connector and frees its session on a server that allows
+#      only a few; the file is put back as soon as the scan ends, whatever the outcome,
 #   3. compresses the namespace file and checks its size,
 #   4. uploads it through the mapper's Cumulocity proxy as a binary of type
 #      tedge-dot-namespace, sets its metadata fragment `tedgeDotNamespace` (with the gateway's
@@ -39,6 +42,8 @@
 #   TEDGE_DOT_SCAN_TIMEOUT    seconds the scan may run   (default 540; the template allows 600)
 #   TEDGE_DOT_SCAN_MAX_BYTES  compressed size limit      (default 52428800, 50 MB)
 #   TEDGE_DOT_DEVICE_ID       the gateway's device id    (default `tedge config get device.id`)
+#   TEDGE_DOT_SCAN_PAUSE_WAIT seconds between setting the connector file aside and scanning,
+#                             for tedge-dot to stop the connector (default 5)
 # Requires bash, jq, curl, gzip and timeout.
 set -u
 
@@ -47,6 +52,8 @@ OT_CONFIG_DIR="${OT_CONFIG_DIR:-/etc/tedge/plugins/ot}"
 OPCUA_SCAN="${OPCUA_SCAN:-opcua-scan}"
 SCAN_TIMEOUT="${TEDGE_DOT_SCAN_TIMEOUT:-540}"
 MAX_BYTES="${TEDGE_DOT_SCAN_MAX_BYTES:-52428800}"
+PAUSE_WAIT="${TEDGE_DOT_SCAN_PAUSE_WAIT:-5}"
+PAUSED_SUFFIX=".paused-for-scan"
 INSTALL_GUIDE="https://github.com/thin-edge/tedge-dot/blob/main/doc/namespace-files.md#install-opcua-scan"
 DEFAULT_PKI_DIR=/var/lib/tedge-dot/opcua/pki
 
@@ -112,7 +119,16 @@ find_device() {
             found+=("$file")
         fi
     done
+    local paused=()
+    for file in "$dir"/*.toml"$PAUSED_SUFFIX"; do
+        if device_names "$file" | grep -qxF -- "$device"; then
+            paused+=("$file")
+        fi
+    done
     shopt -u nullglob
+    if [ "${#found[@]}" -eq 0 ] && [ "${#paused[@]}" -gt 0 ]; then
+        die "the connector file of \"$device\" is set aside as ${paused[0]} by a scan that did not finish; rename it back to ${paused[0]%"$PAUSED_SUFFIX"}"
+    fi
     case "${#found[@]}" in
         0) die "no OPC UA connector file in $dir defines the device \"$device\"" ;;
         1) printf '%s\n' "${found[0]}" ;;
@@ -190,6 +206,37 @@ c8y() {
     return 1
 }
 
+# Set the connector file aside, so tedge-dot (which reloads on its own when a file goes) stops
+# that connector and closes its session, then give it PAUSE_WAIT seconds to do so. The scan
+# reads the set-aside file, in the same directory, so relative paths in it still resolve.
+PAUSED=""
+PAUSED_FROM=""
+pause_connector() {
+    PAUSED_FROM="$1"
+    mv -- "$1" "$1$PAUSED_SUFFIX" || die "cannot set $1 aside to pause its connector"
+    PAUSED="$1$PAUSED_SUFFIX"
+    sleep "$PAUSE_WAIT"
+}
+
+# Put the set-aside connector file back, so tedge-dot starts the connector again. A file that was
+# deployed while the scan ran is newer, and wins.
+resume_connector() {
+    [ -n "$PAUSED" ] || return 0
+    if [ -e "$PAUSED_FROM" ]; then
+        rm -f -- "$PAUSED"
+    else
+        mv -- "$PAUSED" "$PAUSED_FROM" ||
+            echo "ot-scan-address-space: could not put $PAUSED back as $PAUSED_FROM" >&2
+    fi
+    PAUSED=""
+}
+
+WORK=""
+cleanup() {
+    resume_connector
+    [ -z "$WORK" ] || rm -rf "$WORK"
+}
+
 # The managed object id behind a c8y_Serial external id, or nothing.
 managed_object_of() {
     c8y GET "/identity/externalIds/c8y_Serial/$1" 2>/dev/null | jq -r '.managedObject.id // empty' 2>/dev/null
@@ -227,22 +274,40 @@ main() {
         die "opcua-scan $("$OPCUA_SCAN" --version 2>/dev/null | awk '{print $NF}') cannot write namespace files (--output tedge-dot-namespace); update it, see $INSTALL_GUIDE"
 
     file="$(find_device "$device")" || exit 1
+    local pause scan_file="$file" reason
+    pause="$(jq -r '.pause_connector // false' <<<"$fragment")"
 
     WORK="$(mktemp -d)" || die "cannot create a temporary directory"
-    trap 'rm -rf "$WORK"' EXIT
+    # The EXIT trap puts a paused connector file back, also when the mapper's timeout ends the
+    # operation (TERM).
+    trap cleanup EXIT
+    trap 'exit 143' TERM INT HUP
     raw="$WORK/namespace.json"
     gz="$WORK/namespace.json.gz"
 
+    if [ "$pause" = true ]; then
+        pause_connector "$file"
+        scan_file="$PAUSED"
+    fi
+
     local arg_lines line args=()
-    arg_lines="$(scan_args "$fragment" "$file" "$raw")" || exit 1
+    arg_lines="$(scan_args "$fragment" "$scan_file" "$raw")" || exit 1
     while IFS= read -r line; do args+=("$line"); done <<<"$arg_lines"
 
     timeout "$SCAN_TIMEOUT" "$OPCUA_SCAN" "${args[@]}" >"$WORK/scan.log" 2>&1
     code=$?
+    resume_connector
     if [ "$code" -eq 124 ]; then
         die "the scan of \"$device\" did not finish within ${SCAN_TIMEOUT}s; narrow it with include or depth"
     elif [ "$code" -ne 0 ]; then
-        die "the scan of \"$device\" failed: $(grep -v '^[[:space:]]*$' "$WORK/scan.log" | tail -n 1)"
+        reason="$(grep -v '^[[:space:]]*$' "$WORK/scan.log" | tail -n 1)"
+        case "$reason" in
+            *BadTooManySessions*)
+                [ "$pause" = true ] ||
+                    reason="$reason; the server has no session left for the scan: scan again with the connector paused (\"pause_connector\": true)"
+                ;;
+        esac
+        die "the scan of \"$device\" failed: $reason"
     fi
     jq -e '.format == "tedge-dot-namespace" and (.nodes | length) > 0' "$raw" >/dev/null 2>&1 ||
         die "the scan of \"$device\" found no node"

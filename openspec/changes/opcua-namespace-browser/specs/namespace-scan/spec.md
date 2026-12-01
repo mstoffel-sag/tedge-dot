@@ -85,6 +85,20 @@ the scan finds no node, or the upload fails. A failed scan SHALL NOT upload a pa
 - **WHEN** `plc-7`'s endpoint does not answer
 - **THEN** the operation FAILS with the endpoint and the connection error, and no binary is created
 
+### Requirement: Connector paused for the scan
+With `pause_connector` the gateway SHALL set the device's connector file aside while the scan runs,
+so tedge-dot stops that connector and frees its session, and SHALL put the file back as soon as the
+scan ends, whatever its outcome. A file deployed during the scan SHALL win. A scan refused with
+`BadTooManySessions` without the option SHALL suggest it.
+
+#### Scenario: Controller with one free session
+- **WHEN** a scan of `plc-7` with `pause_connector` runs on a server that allows two sessions, one held by the connector
+- **THEN** the connector of `plc-7` stops, the scan succeeds, and the connector runs again with the unchanged file; other connectors keep running
+
+#### Scenario: Server out of sessions
+- **WHEN** a scan without `pause_connector` is refused with `BadTooManySessions`
+- **THEN** the operation FAILS with the server's reason and suggests `pause_connector`
+
 ### Requirement: Scan limits
 A scan SHALL stop after a time limit (default 10 minutes) and SHALL refuse to upload a file above
 a size limit (default 50 MB compressed). Both limits SHALL be configurable on the gateway. A scan

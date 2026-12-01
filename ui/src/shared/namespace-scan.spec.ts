@@ -1,4 +1,4 @@
-import { canScan, currentScan, lines, scanDevices, scanOperation, scanResult, scopeProblem } from './namespace-scan';
+import { canScan, currentScan, lines, needsPause, scanDevices, scanFragment, scanOperation, scanResult, scopeProblem } from './namespace-scan';
 
 describe('scan operation', () => {
   it('builds the operation from the dialog', () => {
@@ -14,6 +14,20 @@ describe('scan operation', () => {
       exclude: ['**/Diag/**'],
       max_children: 5000,
     });
+  });
+
+  it('asks for the connector to be paused only when the dialog says so', () => {
+    expect(scanFragment('d', { pauseConnector: true })['pause_connector']).toBe(true);
+    expect(scanFragment('d', { pauseConnector: false })).not.toHaveProperty('pause_connector');
+    expect(scanFragment('d', {})).not.toHaveProperty('pause_connector');
+  });
+
+  it('suggests pausing the connector when the server has no session left', () => {
+    const busy = "the scan of \"kassow-opc\" failed: error: failed to connect to 'opc.tcp://10.172.184.38:4840': BadTooManySessions: The server has reached its maximum number of sessions.";
+    expect(needsPause(busy, {})).toBe(true);
+    expect(needsPause(busy, { pauseConnector: true })).toBe(false);
+    expect(needsPause('the scan failed: BadTimeout', {})).toBe(false);
+    expect(needsPause(undefined, {})).toBe(false);
   });
 
   it('checks the scope', () => {

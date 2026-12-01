@@ -116,7 +116,7 @@ mkdir -p "$bin"
 log="$tmp/requests.log"
 cat >"$bin/opcua-scan" <<EOF2
 #!/usr/bin/env bash
-# Fake opcua-scan. FAKE_SCAN: ok (default), old, fail, empty, big, slow
+# Fake opcua-scan. FAKE_SCAN: ok (default), old, fail, empty, big, slow, busy, redeploy
 mode="\${FAKE_SCAN:-ok}"
 if [ "\$1" = "--version" ]; then echo "opcua-scan 0.0.1"; exit 0; fi
 if [ "\$1" = browse ] && [ "\${2:-}" = --help ]; then
@@ -124,12 +124,15 @@ if [ "\$1" = browse ] && [ "\${2:-}" = --help ]; then
     exit 0
 fi
 echo "\$*" >"$tmp/scan-args"
+ls "$conf" >"$tmp/scan-dir"
 out=""; while [ \$# -gt 0 ]; do [ "\$1" = --file ] && out="\$2"; shift; done
 case "\$mode" in
     fail) echo "connecting to opc.tcp://plc-7:4840"; echo "Error: BadTimeout: no answer from opc.tcp://plc-7:4840" >&2; exit 2 ;;
     empty) jq '.nodes = []' "$VECTORS/valid/minimal.json" >"\$out" ;;
     big) head -c 4000 /dev/urandom | od -x >"\$out" ;;
     slow) sleep 5 ;;
+    busy) echo "Error: failed to connect to 'opc.tcp://plc-7:4840': BadTooManySessions: The server has reached its maximum number of sessions." >&2; exit 2 ;;
+    redeploy) echo "# deployed during the scan" >"$conf/opcua.toml"; cp "$VECTORS/valid/minimal.json" "\$out" ;;
     *) cp "$VECTORS/valid/minimal.json" "\$out" ;;
 esac
 EOF2
@@ -175,7 +178,7 @@ chmod +x "$bin/opcua-scan" "$bin/curl"
 
 run() {
     rm -f "$log"
-    PATH="$bin:$PATH" OT_CONFIG_DIR="$conf" TEDGE_DOT_DEVICE_ID=gw-1 C8Y_PROXY=http://proxy/c8y \
+    PATH="$bin:$PATH" OT_CONFIG_DIR="$conf" TEDGE_DOT_DEVICE_ID=gw-1 C8Y_PROXY=http://proxy/c8y TEDGE_DOT_SCAN_PAUSE_WAIT=0 \
         "$SHIM" "$1" 99 2>&1
 }
 
@@ -218,6 +221,42 @@ expect_contains "run: scan timeout" "did not finish within 1s" "$out"
 out="$(FAKE_UPLOAD=fail run '{"device":"plc-7"}')"; code=$?
 expect "run: upload fails (exit)" 1 "$code"
 expect_contains "run: upload fails (reason)" "HTTP 413" "$out"
+
+# --- pausing the connector during the scan ------------------------------------------------
+paused_files() { find "$conf" -maxdepth 1 -name '*.paused-for-scan' -exec basename {} \; | paste -sd' ' -; }
+original="$(cat "$conf/opcua.toml")"
+out="$(run '{"device":"plc-7"}')"; code=$?
+expect_contains "no pause: the connector file stays during the scan" "opcua.toml" "$(grep -x opcua.toml "$tmp/scan-dir")"
+out="$(run '{"device":"plc-7","pause_connector":true}')"; code=$?
+expect "pause: success (exit)" 0 "$code"
+expect "pause: the connector file is set aside during the scan" "opcua.toml.paused-for-scan" "$(grep '^opcua\.toml' "$tmp/scan-dir" | paste -sd' ' -)"
+expect_contains "pause: the scan reads the set-aside file" "--tedge-dot-config $conf/opcua.toml.paused-for-scan --device plc-7" "$(cat "$tmp/scan-args")"
+expect "pause: the file is back after the scan" "$original" "$(cat "$conf/opcua.toml")"
+expect "pause: nothing is left set aside" "" "$(paused_files)"
+expect_contains "pause: the metadata names the real connector file" '"connectorFile":"opcua"' "$(grep 'PUT http://proxy/c8y/inventory/managedObjects/4711' "$log")"
+out="$(FAKE_SCAN=fail run '{"device":"plc-7","pause_connector":true}')"; code=$?
+expect "pause: a failed scan (exit)" 1 "$code"
+expect "pause: the file is back after a failed scan" "$original" "$(cat "$conf/opcua.toml")"
+out="$(FAKE_SCAN=slow TEDGE_DOT_SCAN_TIMEOUT=1 run '{"device":"plc-7","pause_connector":true}')"; code=$?
+expect "pause: the file is back after a timeout" "$original" "$(cat "$conf/opcua.toml")"
+expect "pause: nothing is left set aside after a timeout" "" "$(paused_files)"
+out="$(FAKE_SCAN=redeploy run '{"device":"plc-7","pause_connector":true}')"; code=$?
+expect "pause: a file deployed during the scan wins" "# deployed during the scan" "$(cat "$conf/opcua.toml")"
+expect "pause: the set-aside file is dropped then" "" "$(paused_files)"
+printf '%s\n' "$original" >"$conf/opcua.toml"
+
+out="$(FAKE_SCAN=busy run '{"device":"plc-7"}')"; code=$?
+expect "busy server (exit)" 1 "$code"
+expect_contains "busy server: the reason" "BadTooManySessions" "$out"
+expect_contains "busy server: suggests pausing the connector" '"pause_connector": true' "$out"
+out="$(FAKE_SCAN=busy run '{"device":"plc-7","pause_connector":true}')"; code=$?
+case "$out" in *'"pause_connector": true'*) bad "busy server while paused: no pause hint" "$out" ;; *) ok "busy server while paused: no pause hint" ;; esac
+
+mv "$conf/opcua-2.toml" "$conf/opcua-2.toml.paused-for-scan"
+out="$(run '{"device":"plc-8"}')"; code=$?
+expect "left set aside (exit)" 1 "$code"
+expect_contains "left set aside: says how to recover" "rename it back to $conf/opcua-2.toml" "$out"
+mv "$conf/opcua-2.toml.paused-for-scan" "$conf/opcua-2.toml"
 
 echo
 echo "$pass passed, $fail failed"

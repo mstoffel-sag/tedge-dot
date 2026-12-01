@@ -1,5 +1,6 @@
 import { Component, Injectable, computed, inject, input, output, signal } from '@angular/core';
 import { CoreModule } from '@c8y/ngx-components';
+import { gettext } from '@c8y/ngx-components/gettext';
 import { CollapseDirective } from 'ngx-bootstrap/collapse';
 import { PopoverDirective } from 'ngx-bootstrap/popover';
 import { TooltipDirective } from 'ngx-bootstrap/tooltip';
@@ -23,6 +24,7 @@ import {
   switchProtocol,
   type FieldKind,
 } from '../shared/form-model';
+import { isSecretKey } from '../shared/secrets';
 import { type FieldProblem } from '../shared/validation';
 
 // The form view of a connector file: the sections and fields of the docs site's config builder
@@ -171,20 +173,47 @@ export type FormFieldKind = FieldKind | 'toggle' | 'list';
           </div>
         }
         @default {
-          <input
-            class="form-control"
-            type="text"
-            spellcheck="false"
-            [id]="id()"
-            [attr.aria-describedby]="id() + '-msg'"
-            [attr.inputmode]="kind() === 'integer' || kind() === 'number' ? 'decimal' : null"
-            [value]="shown()"
-            [placeholder]="example() ? ('e.g.' | translate) + ' ' + example() : ''"
-            (input)="setText($event)"
-          />
+          @if (secret()) {
+            <div class="input-group">
+              <input
+                class="form-control"
+                [type]="revealed() ? 'text' : 'password'"
+                autocomplete="new-password"
+                spellcheck="false"
+                [id]="id()"
+                [attr.aria-describedby]="id() + '-msg'"
+                [value]="shown()"
+                (input)="setText($event)"
+              />
+              <span class="input-group-btn">
+                <button
+                  type="button"
+                  class="btn btn-default"
+                  [attr.aria-pressed]="revealed()"
+                  [title]="(revealed() ? 'Hide' : 'Show') | translate"
+                  [attr.aria-label]="((revealed() ? 'Hide' : 'Show') | translate) + ': ' + (name() | translate)"
+                  (click)="revealed.set(!revealed())"
+                >
+                  <i [c8yIcon]="revealed() ? 'eye-slash' : 'eye'"></i>
+                </button>
+              </span>
+            </div>
+          } @else {
+            <input
+              class="form-control"
+              type="text"
+              spellcheck="false"
+              [id]="id()"
+              [attr.aria-describedby]="id() + '-msg'"
+              [attr.inputmode]="kind() === 'integer' || kind() === 'number' ? 'decimal' : null"
+              [value]="shown()"
+              [placeholder]="example() ? ('e.g.' | translate) + ' ' + example() : ''"
+              (input)="setText($event)"
+            />
+          }
         }
       }
-      <c8y-messages [attr.id]="id() + '-msg'" [helpMessage]="(hint() ?? '') | translate">
+      <c8y-messages [attr.id]="id() + '-msg'" [helpMessage]="(hint() ?? (secret() && value() !== undefined ? secretHint : '')) | translate">
         @if (error(); as e) {
           <c8y-message>{{ e }}</c8y-message>
         }
@@ -210,6 +239,10 @@ export class FormFieldComponent {
   readonly name = computed(() => this.label() ?? labelOf(this.key()));
   readonly id = computed(() => `tdot${this.path().replace(/[^a-z0-9]+/gi, '-')}`);
   readonly isSwitch = computed(() => this.kind() === 'check' || this.kind() === 'toggle');
+  /** A password, token or community: masked until shown. */
+  readonly secret = computed(() => (this.kind() === 'text' || this.kind() === undefined) && isSecretKey(this.key()));
+  readonly revealed = signal(false);
+  readonly secretHint = gettext('Kept in the file as plain text, so everyone who can read the repository entry or the gateway\'s file sees it. A password_file on the gateway keeps it out of the file.');
   readonly value = computed(() => this.state.value(this.path()));
   readonly error = computed(() => this.state.error(this.path()));
   /** The options, plus the current value when the file holds one the form does not offer. */

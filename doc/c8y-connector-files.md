@@ -90,6 +90,20 @@ cannot be written into the file that way, the editor asks before it rewrites the
 standard layout, and says how many comment lines that drops. Files open in the form, except files
 with a syntax error, which open in TOML with the error marked.
 
+Passwords, tokens and communities a file holds as plain text are hidden on screen: the form shows
+them as a password field with a button that shows the value, the TOML view blurs them until you
+switch on **Show passwords**, and the OT connectors tab's preview of a repository entry shows
+dots. The file itself keeps the value, so everyone who can read the repository entry or the file
+on the gateway can read it; a `password_file` on the gateway keeps it out of the file.
+
+### Saving and sending
+
+**Save** stores the file in the repository only; gateways keep their copy until it is sent.
+**Save and send** saves and then opens [Add to a gateway](#adding-a-file-to-a-gateway) for the
+saved entry. When the editor was opened from a gateway's OT connectors tab, or from a scan of a
+gateway, the button sends to that gateway without asking which one; libraries the connector file
+needs and the gateway lacks are sent first.
+
 ### What the editor checks
 
 Before saving, the editor validates the file with the same code as the docs site's config
