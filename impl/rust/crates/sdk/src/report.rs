@@ -281,6 +281,12 @@ impl<T> ReportState<T> {
         &self.policy
     }
 
+    /// Whether the point's timers run on the source time of a replay.
+    #[cfg(test)]
+    pub(crate) fn is_replaying(&self) -> bool {
+        matches!(self.clock, Clock::Replay { .. })
+    }
+
     /// Forget everything, so the next reading is published: a reload, a device reconnect, or
     /// an MQTT session restore (a reading published while the broker was away may be lost).
     pub fn reset(&mut self, now: Duration) {
@@ -439,6 +445,38 @@ impl<T> ReportState<T> {
             }
         }
         Due { publish: out, read }
+    }
+
+    /// The earliest time at which [`due`](Self::due) could do anything for this state -- publish
+    /// a held reading, move or drop one, ask for a heartbeat read, or end a replay -- as long as
+    /// the state does not change and `pushed` stays as it is; `None` when nothing is held, armed
+    /// or replaying. Before that time a pass over the point is a no-op, so the runtime may skip
+    /// it. Each time is a condition of `due` solved for `now`, so it is exact; a caller must still
+    /// treat it as a lower bound and fall back to "look now" whenever it is unsure.
+    pub fn next_due(&self, pushed: bool) -> Option<Duration> {
+        let later = |a: Duration, b: Duration| a.checked_add(b).unwrap_or(Duration::MAX);
+        // While replaying, the timers run on source time and `due` does nothing until the replay
+        // goes idle; then it hands over to the runtime clock, which restarts them.
+        if let Clock::Replay { last_offer } = self.clock {
+            return Some(later(last_offer, REPLAY_IDLE));
+        }
+        let published_at = self.last_published.unwrap_or(self.origin);
+        let mut at: Option<Duration> = None;
+        let mut arm = |t: Duration| at = Some(at.map_or(t, |a| a.min(t)));
+        if let (Some(min), Some(_)) = (self.policy.min_interval, &self.pending) {
+            arm(later(published_at, min));
+        }
+        if let (Some(debounce), Some(c)) = (self.policy.debounce, &self.candidate) {
+            arm(later(c.since, debounce));
+        }
+        // Only a pushed point is read on demand, and not an unreadable one.
+        if let Some(max) = self.policy.max_interval {
+            if pushed && !self.unreadable {
+                let reference = published_at.max(self.last_read.unwrap_or(self.origin));
+                arm(later(reference, max));
+            }
+        }
+        at
     }
 
     /// A held reading whose interval ended, or a debounced one that settled, by `now`.
@@ -621,6 +659,96 @@ mod tests {
         assert!(warning.is_some());
         let fine = serde_json::json!({ "min_interval": "10s", "max_interval": "30m" });
         assert!(effective(fine.as_object().unwrap()).1.is_none());
+    }
+
+    /// `next_due` is the exact instant: `due` does nothing one nanosecond before it and acts at
+    /// it, for each of the three timers (the proptests meet these instants only by chance).
+    #[test]
+    fn next_due_is_the_exact_instant_of_each_timer() {
+        let ms = Duration::from_millis;
+        let ns = Duration::from_nanos;
+        let policy = |min: Option<u64>, debounce: Option<u64>, max: Option<u64>| ReportPolicy {
+            on_change: true,
+            deadband: None,
+            min_interval: min.map(ms),
+            max_interval: max.map(ms),
+            debounce: debounce.map(ms),
+        };
+        let num = |n: f64| Obs::Number(n);
+        let good = Quality::Good;
+
+        // A held reading: min_interval after the last publish.
+        let mut st: ReportState<u8> = ReportState::new(policy(Some(500), None, None), Duration::ZERO);
+        assert_eq!(st.next_due(true), None, "nothing held, nothing due");
+        assert_eq!(st.offer(1, num(1.0), good, ms(1000)), Some(1));
+        assert_eq!(st.offer(2, num(2.0), good, ms(1100)), None, "held");
+        let t = st.next_due(true).unwrap();
+        assert_eq!(t, ms(1500));
+        assert!(st.due(t - ns(1), true).publish.is_none());
+        assert_eq!(st.due(t, true).publish, Some(2));
+
+        // A debounced change: debounce after it first appeared.
+        let mut st: ReportState<u8> = ReportState::new(policy(None, Some(800), None), Duration::ZERO);
+        assert_eq!(st.offer(1, num(1.0), good, ms(1000)), Some(1));
+        assert_eq!(st.offer(2, num(2.0), good, ms(2000)), None, "a candidate");
+        let t = st.next_due(true).unwrap();
+        assert_eq!(t, ms(2800));
+        assert!(st.due(t - ns(1), true).publish.is_none());
+        assert_eq!(st.due(t, true).publish, Some(2));
+
+        // A heartbeat read: max_interval after the last publish, for a pushed point only.
+        let mut st: ReportState<u8> = ReportState::new(policy(None, None, Some(4000)), Duration::ZERO);
+        assert_eq!(st.offer(1, num(1.0), good, ms(1000)), Some(1));
+        let t = st.next_due(true).unwrap();
+        assert_eq!(t, ms(5000));
+        assert!(!st.due(t - ns(1), true).read);
+        assert_eq!(st.next_due(false), None, "a polled point has no heartbeat read of its own");
+        assert!(!st.due(t, false).read);
+        assert!(st.due(t, true).read);
+        // After the read the reference moves to it.
+        assert_eq!(st.next_due(true), Some(t + ms(4000)));
+        st.no_data();
+        assert_eq!(st.next_due(true), None, "an unreadable point is not asked again");
+
+        // A policy with nothing between samples has nothing due.
+        let mut st: ReportState<u8> = ReportState::new(policy(None, None, None), Duration::ZERO);
+        st.offer(1, num(1.0), good, ms(1000));
+        st.offer(2, num(2.0), good, ms(1100));
+        assert_eq!(st.next_due(true), None);
+    }
+
+    /// While replaying, nothing is due until the replay goes idle; then `due` hands over to the
+    /// runtime clock at exactly that instant, and the timers restart there.
+    #[test]
+    fn next_due_of_a_replay_is_its_idle_timeout() {
+        let ms = Duration::from_millis;
+        let ns = Duration::from_nanos;
+        let policy = ReportPolicy {
+            on_change: true,
+            deadband: None,
+            min_interval: Some(ms(500)),
+            max_interval: Some(ms(4000)),
+            debounce: None,
+        };
+        let num = |n: f64| Obs::Number(n);
+        let good = Quality::Good;
+        let mut st: ReportState<u8> = ReportState::new(policy, Duration::ZERO);
+        assert_eq!(st.offer(1, num(1.0), good, ms(1000)), Some(1));
+        // Source time far from the runtime clock: on it the held reading's min_interval would be
+        // long over and the heartbeat due.
+        let src = Duration::from_secs(9000);
+        st.offer_replayed(2, num(2.0), good, src, ms(3000));
+        st.offer_replayed(3, num(3.0), good, src + ms(100), ms(3100));
+        let want = ms(3100) + REPLAY_IDLE;
+        assert_eq!(st.next_due(true), Some(want));
+        assert_eq!(st.next_due(false), Some(want), "the same for a polled point");
+        let due = st.due(want - ns(1), true);
+        assert!(due.publish.is_none() && !due.read);
+        assert!(matches!(st.clock, Clock::Replay { .. }), "still replaying one nanosecond before");
+        st.due(want, true);
+        assert_eq!(st.clock, Clock::Runtime, "handed over at the due time");
+        // The reading the replay held is due min_interval after the hand-over.
+        assert_eq!(st.next_due(true), Some(want + ms(500)));
     }
 
     #[test]
