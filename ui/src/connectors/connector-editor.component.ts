@@ -253,7 +253,7 @@ const MARKER_OWNER = 'tedge-dot';
         <div class="m-l-auto">
           <button class="btn btn-default" type="button" [title]="'Cancel' | translate" (click)="cancel()">{{ 'Cancel' | translate }}</button>
           <button
-            class="btn btn-primary"
+            class="btn btn-default"
             type="button"
             [class.btn-pending]="saving()"
             [attr.aria-busy]="saving()"

@@ -113,6 +113,9 @@ type State = 'pick' | 'running' | 'confirm' | 'done' | 'error';
             </ng-template>
           } @else {
             <p>{{ kindLabel(entry) | translate }}: <strong>{{ entry['name'] }}</strong> · {{ fileLabel(entry) }}</p>
+            @if (device) {
+              <p>{{ 'Gateway' | translate }}: <strong>{{ device['name'] }}</strong></p>
+            }
           }
         }
         @case ('running') {
