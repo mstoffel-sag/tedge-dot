@@ -65,8 +65,13 @@ the **gateway** and names the device:
 The script finds the connector file that defines the device, and runs
 `opcua-scan browse --tedge-dot-config <file> --device <device> --output tedge-dot-namespace`.
 The scan connects with the device's endpoint, security policy and mode, user and password file,
-and the connector's PKI directory (`[connection] pki_dir`), so it trusts the servers the connector
-trusts. The operation cannot carry an endpoint or credentials; fields like that are ignored.
+and the connector's PKI directory (`[connection] pki_dir`). On a secured endpoint it presents the
+connector's application certificate (`own/certs/cert.der`), so a server that trusts the connector
+accepts the scan, and it trusts the server certificates in `trusted/certs`. It only reads the PKI
+directory. One difference: the scan trusts only **pinned** server certificates. A server the
+connector trusts through a CA in `trusted/certs` is refused; trust the server's certificate
+itself with `tedge-dot pki trust`. The operation cannot carry an endpoint or credentials; fields
+like that are ignored.
 
 On success the script uploads the compressed file as a binary of type `tedge-dot-namespace`,
 stores its metadata, adds it as a child addition of the device's managed object (or of the
@@ -94,8 +99,10 @@ The operation fails with one line that says why, and nothing is uploaded:
 
 - opcua-scan is missing, or too old to write namespace files;
 - the operation names no device, or no OPC UA connector file (or more than one) defines it;
-- the server does not answer, refuses the session, or its certificate is not trusted (the last
-  line of opcua-scan's output is in the reason);
+- the server does not answer or refuses the session (the last line of opcua-scan's output is in
+  the reason). An untrusted server certificate is named with its thumbprint and the
+  `tedge-dot pki trust` command that trusts it; a server that does not trust the connector's
+  certificate fails with `BadSecurityChecksFailed`;
 - the scan finds no node, takes longer than `TEDGE_DOT_SCAN_TIMEOUT`, or its file is larger than
   `TEDGE_DOT_SCAN_MAX_BYTES`: narrow it with `include` or `depth`;
 - the upload to Cumulocity fails.
