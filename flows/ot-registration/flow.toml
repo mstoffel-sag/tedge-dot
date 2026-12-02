@@ -14,6 +14,9 @@ command_capabilities = "${params.command_capabilities}"
 # Optional digital-twin fragment name. When set, the connector's device descriptor (from the link
 # status `info`) is published to te/device/<device>///twin/<twin_fragment>. Empty = no twin.
 twin_fragment = "${params.twin_fragment}"
+# Fragment that marks a registered OT device as a device in the cloud inventory, published as an
+# empty retained twin object. Default c8y_IsDevice. Empty = no marker.
+device_marker = "${params.device_marker}"
 
 [[steps]]
 script = "main.js"

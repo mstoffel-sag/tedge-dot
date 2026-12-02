@@ -122,6 +122,19 @@ export function onMessage(message, context) {
     });
   }
 
+  // Mark the child as a device in the cloud inventory. The thin-edge c8y mapper creates child
+  // devices without c8y_IsDevice unless c8y.smartrest.child_device.create_with_device_marker is
+  // set, so they drop out of the device list and has(c8y_IsDevice) queries. An empty twin object
+  // becomes {"<marker>":{}} on the managed object. Empty param -> no marker.
+  const marker = String(context.config?.device_marker ?? "c8y_IsDevice").trim();
+  if (marker) {
+    out.push({
+      topic: `te/device/${device}///twin/${marker}`,
+      payload: "{}",
+      mqtt: { retain: true, qos: 1 },
+    });
+  }
+
   // The device's methods, when its connector's descriptor arrived first.
   const methods = context.mapper.get(`methods:${device}`);
   if (methods) out.push(methodCapability(device, JSON.parse(methods)));

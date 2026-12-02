@@ -250,6 +250,12 @@ Linear scaling
 (`multiplier`/`divisor`/`decimal_shift`/`offset`) and value mapping (`map`, codes to labels or
 text to numbers) are per-point properties declared on the connector point (applied by the SDK),
 so the sample already carries the scaled, mapped value.
+`ot-registration` marks every registered device as a device in the cloud inventory: it publishes
+an empty retained twin `te/device/<device>///twin/c8y_IsDevice` = `{}`, which the c8y mapper turns
+into the `c8y_IsDevice` fragment. thin-edge.io creates child devices without it unless
+`c8y.smartrest.child_device.create_with_device_marker` is set, and such a device is missing from the
+Cumulocity device list. `device_marker` names the fragment; empty turns the marker off. Devices
+registered before get it the next time the mapper registers them (after a mapper restart).
 `ot-registration` can additionally publish the connector's device descriptor as a digital-twin
 fragment (`twin_fragment`, e.g. `c8y_ModbusDevice`). It also reads each connector's capability
 descriptor and gives every device with methods (`access = "call_method"` points) the

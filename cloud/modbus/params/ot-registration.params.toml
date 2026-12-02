@@ -9,3 +9,4 @@
 device_type = "modbus-device"
 command_capabilities = "ot_write,ot_write_coil,parameter_update"
 twin_fragment = "c8y_ModbusDevice"
+device_marker = "c8y_IsDevice"
