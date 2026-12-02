@@ -29,7 +29,9 @@ import {
   typeOf,
 } from '../shared/naming';
 import { PendingFileService } from '../shared/pending-file.service';
+import { PickerContextService } from '../shared/picker-context.service';
 import { followFileName, packagedClash, serviceNameOf, setServiceName } from '../shared/service-name';
+import { secretRanges } from '../shared/secrets';
 import { emitLibraryToml, writeKeepingLayout } from '../shared/toml-write';
 import { TOML_LANGUAGE_ID, tomlLanguage } from '../shared/toml-language';
 import { type ValidationResult, describePointer, isValid, validateConnectorFile, validateLibraryFile } from '../shared/validation';
@@ -73,6 +75,9 @@ const MARKER_OWNER = 'tedge-dot';
       <div class="inner-scroll">
         <div class="card-block">
           @if (copyNote(); as note) {
+            <div class="alert alert-info" role="status">{{ note }}</div>
+          }
+          @if (handedNote(); as note) {
             <div class="alert alert-info" role="status">{{ note }}</div>
           }
           @if (gatewayNote(); as note) {
@@ -182,17 +187,29 @@ const MARKER_OWNER = 'tedge-dot';
                     {{ 'This file has no [library] table, so the form cannot show it. Edit it in the TOML view.' | translate }}
                   </div>
                 } @else {
-                  <tdot-library-form [config]="r.config!" [errors]="r.fields" [protocolFixed]="!isNew() || !!fixedFile()" (configChange)="onFormChange($event)" />
+                  <tdot-library-form [config]="r.config!" [errors]="r.fields" [protocolFixed]="!isNew() || !!fixedFile()" (configChange)="onFormChange($event)" (pointsFromNamespace)="fromNamespace()" />
                 }
               } @else if (!r.config?.['connector']) {
                 <div class="alert alert-info" role="status">
                   {{ 'This file has no [connector] table, so the form cannot show it. Edit it in the TOML view.' | translate }}
                 </div>
               } @else {
-                <tdot-connector-form [config]="r.config!" [errors]="r.fields" [catalog]="catalog()" (configChange)="onFormChange($event)" />
+                <tdot-connector-form [config]="r.config!" [errors]="r.fields" [catalog]="catalog()" (configChange)="onFormChange($event)" (pointsFromNamespace)="fromNamespace($event)" />
               }
             }
           } @else {
+            @if (hasSecrets()) {
+              <div class="d-flex a-i-center gap-8 m-b-8">
+                <label class="c8y-switch m-b-0">
+                  <input type="checkbox" [checked]="showSecrets()" (change)="showSecrets.set(!showSecrets())" />
+                  <span></span>
+                  <span>{{ 'Show passwords' | translate }}</span>
+                </label>
+                <span class="text-muted small">
+                  {{ 'This file holds passwords as plain text. A password_file on the gateway keeps them out of the file.' | translate }}
+                </span>
+              </div>
+            }
             <c8y-form-group class="tdot-editor">
               <label class="sr-only" for="tdot-toml">{{ 'TOML' | translate }}</label>
               <c8y-editor
@@ -248,12 +265,18 @@ const MARKER_OWNER = 'tedge-dot';
               ? 'To save, give the entry a name and a valid library name, and fix the problems listed above.'
               : 'To save, give the entry a name and a valid file name, and fix the problems listed above.') | translate }}
           </span>
+        } @else if (canSaveAndSend()) {
+          <span class="text-muted small">
+            {{ 'Save stores the file in the repository only: gateways keep their copy until you send it.' | translate }}
+          </span>
         }
         <div class="m-l-auto">
           <button class="btn btn-default" type="button" [title]="'Cancel' | translate" (click)="cancel()">{{ 'Cancel' | translate }}</button>
           <button
-            class="btn btn-primary"
+            class="btn"
             type="button"
+            [class.btn-default]="canSaveAndSend()"
+            [class.btn-primary]="!canSaveAndSend()"
             [class.btn-pending]="saving()"
             [attr.aria-busy]="saving()"
             [title]="'Save' | translate"
@@ -262,12 +285,28 @@ const MARKER_OWNER = 'tedge-dot';
           >
             {{ 'Save' | translate }}
           </button>
+          @if (canSaveAndSend()) {
+            <button
+              class="btn btn-primary"
+              type="button"
+              [class.btn-pending]="saving()"
+              [attr.aria-busy]="saving()"
+              [title]="'Save and send…' | translate"
+              [disabled]="!canSave() || saving()"
+              (click)="save(true)"
+            >
+              {{ 'Save and send…' | translate }}
+            </button>
+          }
         </div>
       </div>
     </div>
   `,
   styles: [
     `
+      :host ::ng-deep .tdot-secret {
+        filter: blur(5px);
+      }
       .tdot-editor c8y-editor {
         display: block;
         height: max(360px, 55vh);
@@ -284,6 +323,7 @@ export class ConnectorEditorComponent {
   private readonly alert = inject(AlertService);
   private readonly modal = inject(ModalService);
   private readonly pending = inject(PendingFileService);
+  private readonly pickerContext = inject(PickerContextService);
   private readonly ops = inject(ConnectorOperationsService);
   private readonly bsModal = inject(BsModalService);
 
@@ -328,6 +368,8 @@ export class ConnectorEditorComponent {
       (service ? ` Its service name is ${service}, so it can run next to the original on the same gateway.` : '')
     );
   });
+  /** Where handed content came from, e.g. points from a namespace file; until it is saved. */
+  readonly handedNote = signal<string | undefined>(undefined);
   readonly view = signal<'form' | 'toml'>('form');
   /** Where the editor was opened from: a gateway's tab, and for a new file maybe a fixed file. */
   readonly context = signal<EditorContext>({});
@@ -357,6 +399,13 @@ export class ConnectorEditorComponent {
       (fixed ? ` ${name} lists ${fixed.path}, so ${fixed.kind === 'library' ? 'the protocol and library name stay as they are' : 'the file name stays as it is'}.` : '')
     );
   });
+  /** Where the TOML view's secrets are (blurred until shown). */
+  readonly secrets = computed(() => secretRanges(this.content()));
+  readonly hasSecrets = computed(() => this.secrets().length > 0);
+  readonly showSecrets = signal(false);
+  private secretDecorations?: Monaco.editor.IEditorDecorationsCollection;
+  /** Without a gateway from the tab, Save and send asks for one. */
+  readonly canSaveAndSend = computed(() => !this.context().gatewayId);
 
   readonly heading = computed(() =>
     this.isNew()
@@ -430,6 +479,7 @@ export class ConnectorEditorComponent {
       this.fileName();
       untracked(() => this.followServiceName());
     });
+    effect(() => this.applySecretMask(this.showSecrets() ? [] : this.secrets()));
     // An uploaded file's name is checked at once: c8y-form-group marks only a touched field.
     effect(() => {
       if (this.fileTouched()) {
@@ -464,6 +514,7 @@ export class ConnectorEditorComponent {
       // An uploaded file that needs fixing, or a copy of an entry, comes here from the page.
       const uploaded = this.pending.take();
       this.copyOf.set(uploaded?.copyOf);
+      this.handedNote.set(uploaded?.note);
       // An uploaded file keeps its own service name; a copy's was set from its file name.
       this.serviceFollows = kind === 'connector' && (!uploaded || !!uploaded.copyOf);
       this.followedService = uploaded?.copyOf ? serviceNameOf(uploaded.fileName) : undefined;
@@ -486,6 +537,7 @@ export class ConnectorEditorComponent {
     }
     this.isNew.set(false);
     this.copyOf.set(undefined);
+    this.handedNote.set(undefined);
     this.serviceFollows = false;
     try {
       const { data } = await this.inventory.detail(id);
@@ -502,6 +554,16 @@ export class ConnectorEditorComponent {
       this.deviceType.set(data['deviceType'] ?? '');
       this.fileName.set(file?.name ?? '');
       this.content.set(data['url'] ? await this.repository.getBinaryText(data['url'], { allowExternal: false }) : '');
+      // Changes made elsewhere, such as points from a namespace file, replace the saved text.
+      const handed = this.pending.takeFor(id);
+      if (handed) {
+        this.content.set(handed.text);
+        this.handedNote.set(handed.note);
+        // Coming back from Create from namespace: the editor's own fields, unsaved edits included.
+        if (handed.name !== undefined) this.name.set(handed.name);
+        if (handed.description !== undefined) this.description.set(handed.description);
+        if (handed.deviceType !== undefined) this.deviceType.set(handed.deviceType);
+      }
       // A file the form cannot read opens as TOML, where the problem is marked.
       if (this.result().config) {
         this.showForm();
@@ -511,6 +573,29 @@ export class ConnectorEditorComponent {
     } catch (e) {
       this.alert.addServerFailure(e);
     }
+  }
+
+  /**
+   * Opens Create from namespace for this file (and, for a connector file, device `d`), with the
+   * editor's current text: the picker adds the points to it and comes back here, unsaved edits
+   * included.
+   */
+  fromNamespace(d?: number): void {
+    const config = this.result().config;
+    const device = d === undefined ? undefined : String(config?.['device']?.[d]?.['name'] ?? '') || undefined;
+    this.pickerContext.set({
+      kind: this.kind(),
+      protocol: String((this.isLibrary() ? config?.['library']?.['protocol'] : config?.['connector']?.['protocol']) ?? ''),
+      entryId: this.isNew() ? undefined : String(this.entry()?.id ?? '') || undefined,
+      name: this.name(),
+      description: this.description(),
+      fileName: normalizeName(this.fileName()),
+      deviceType: this.deviceType(),
+      text: this.content(),
+      device,
+      gatewayId: this.context().gatewayId,
+    });
+    void this.router.navigate(['/ot-connectors', 'namespace'], { queryParams: { from: 'editor' } });
   }
 
   /** Takes the editor's context, and loads the gateway it names for its name. */
@@ -673,6 +758,22 @@ export class ConnectorEditorComponent {
       monaco.editor.setModelLanguage(model, TOML_LANGUAGE_ID);
     }
     this.applyMarkers(this.result());
+    this.secretDecorations = editor.createDecorationsCollection();
+    this.applySecretMask(this.showSecrets() ? [] : this.secrets());
+  }
+
+  /** Blurs the values of passwords and tokens in the TOML view; the text itself is unchanged. */
+  private applySecretMask(ranges: ReturnType<typeof secretRanges>): void {
+    if (!this.monaco || !this.secretDecorations) {
+      return;
+    }
+    const monaco = this.monaco;
+    this.secretDecorations.set(
+      ranges.map(r => ({
+        range: new monaco.Range(r.line, r.start, r.line, r.end),
+        options: { inlineClassName: 'tdot-secret', stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges },
+      }))
+    );
   }
 
   private applyMarkers(result: ValidationResult): void {
@@ -725,7 +826,11 @@ export class ConnectorEditorComponent {
     }
   }
 
-  async save(): Promise<void> {
+  /**
+   * Stores the file in the repository. With `send`, then puts it on the editor's gateway, or asks
+   * for one: saving alone changes no gateway.
+   */
+  async save(send = false): Promise<void> {
     if (!this.canSave()) {
       return;
     }
@@ -735,7 +840,7 @@ export class ConnectorEditorComponent {
     const type = this.entry()?.['configurationType'] ?? (library ? libraryTypeOf(this.libraryProtocol(), name) : typeOf(name));
     try {
       const file = new File([this.content()], `${name}.toml`, { type: 'text/plain' });
-      const saved = await this.repository.create(
+      const saved = (await this.repository.create(
         {
           version: this.name().trim(),
           description: this.description().trim(),
@@ -745,12 +850,15 @@ export class ConnectorEditorComponent {
         },
         RepositoryType.CONFIGURATION,
         this.entry()
-      );
+      )) as unknown as IManagedObject;
       this.alert.success(library ? gettext('Point library saved.') : gettext('Connector file saved.'));
       const gatewayId = this.context().gatewayId;
       const entryId = saved?.id ?? this.entry()?.id;
       if (gatewayId && entryId !== undefined) {
         await this.offerSend(entryId, gatewayId);
+      } else if (send && saved) {
+        this.navigate({ commands: ['/ot-connectors'], queryParams: {} });
+        this.bsModal.show(SendToGatewayComponent, { initialState: { entry: saved }, class: 'modal-lg', ignoreBackdropClick: true });
       } else {
         this.navigate({ commands: ['/ot-connectors'], queryParams: {} });
       }
