@@ -302,18 +302,19 @@ Measurement Output Stamps A Pushed Value With Its PI Time
     [Documentation]    In measurement output the connector publishes the thin-edge measurement
     ...                itself, with the time PI archived the value (contract §5.4, §5.5).
     Wait For Message Containing    ${MEASURE_TOPIC}    "ticks"    timeout=${READY_TIMEOUT}
+    # Matched on the field, not as text: "4.75" can also be part of another message's time.
+    ${mark}=    Get Message Mark
     ${ev}=    Sim Post    sim-measure    set    {"tag": "FROZEN", "value": 4.75}
-    ${payload}=    Wait For Message Containing    ${MEASURE_TOPIC}    4.75    timeout=${SAMPLE_TIMEOUT}
-    ${value}=    Get Json Field    ${payload}    ${PROTOCOL}.frozen
-    Should Be Equal As Numbers    ${value}    4.75
+    ${payload}=    Wait For Fresh Message With Field    ${MEASURE_TOPIC}    ${PROTOCOL}.frozen    ${4.75}
+    ...    timeout=${SAMPLE_TIMEOUT}    since=${mark}
     Same Instant    ${{ json.loads($payload)["time"] }}    ${ev}[ts]
 
 Measurement Output Names Series As The Measurement Flow Does
     [Documentation]    A point's meta.measurement names its group and series.
+    ${mark}=    Get Message Mark
     Sim Post    sim-measure    set    {"tag": "FROZEN", "value": 6.5}
-    ${payload}=    Wait For Message Containing    te/device/pim///m/Tank    6.5    timeout=${SAMPLE_TIMEOUT}
-    ${value}=    Get Json Field    ${payload}    Tank.Level
-    Should Be Equal As Numbers    ${value}    6.5
+    Wait For Fresh Message With Field    te/device/pim///m/Tank    Tank.Level    ${6.5}
+    ...    timeout=${SAMPLE_TIMEOUT}    since=${mark}
 
 Measurement Output Publishes The Units Metadata
     [Documentation]    The units of a measurement topic, retained on <topic>/meta: only the
