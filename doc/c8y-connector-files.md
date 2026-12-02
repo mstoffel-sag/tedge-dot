@@ -49,7 +49,11 @@ The page lists the configuration repository entries whose type starts with `tedg
 files first, point libraries in a second list (see [Point libraries](#point-libraries)).
 
 - **Add connector file** opens the editor with a starting point for a protocol. Give the entry a
-  name, the file name it gets on gateways, and optionally a device type.
+  name, the file name it gets on gateways, and optionally a device type. The service name
+  follows the file name, `tedge-dot-<file name>`, until you set another one: the starting points
+  use `tedge-dot-<protocol>`, the name of the packaged example file, and two connectors with one
+  service name keep knocking each other off the broker. The editor warns about any connector file
+  that uses a packaged example's service name, and offers `tedge-dot-<file name>`.
 - **Upload connector file** adds an existing `.toml` file. The file is checked like the editor
   checks a file and becomes an entry named after it: `line-3.toml` is the type `tedge-dot-line-3`.
   A file with a `[library]` table becomes a point library of its protocol instead. A valid file is
@@ -76,7 +80,21 @@ the same file.
 The form has the sections of the docs site's config builder: `[connector]` with its reporting,
 grouping and measurement settings, `[mqtt]`, `[connection]`, and each device with its settings,
 `protocol_address` and points. Each field has a help text, and a schema error shows under the
-field it concerns. *Add device*, *Add point* and the remove buttons start from the protocol's
+field it concerns.
+
+A device starts with its name, poll interval and point libraries, then its **Protocol address**,
+which is always shown. The device's heading repeats where it connects, such as its OPC UA
+endpoint or its Modbus host and port. The collapsed **Device settings** hold the type, the default
+mode, the requests in flight and, for OPC UA, the address options most devices leave alone: the
+password file, the user certificate and key, and the switches for plaintext passwords,
+deprecated security and trusting any server certificate. Device settings open by themselves when
+one of their fields has an error.
+
+For OPC UA, **Security policy** and **Security mode** are dropdowns in `[connection]` and in each
+device's protocol address. *Not set* is the first choice, and the hint under the field says what
+then applies: the connection's setting, or the policy's default mode. The deprecated policies
+`Basic128Rsa15` and `Basic256` come last and are marked. Choosing the policy `None` sets a mode
+of `sign` or `sign_and_encrypt` next to it to `none`. *Add device*, *Add point* and the remove buttons start from the protocol's
 templates, and switching the protocol gives every device and point the new protocol's address
 fields while keeping policies. Device names and point ids that are still the old protocol's
 defaults become the new protocol's: from OPC UA to SNMP, `opc1` becomes `switch1` and
@@ -99,10 +117,9 @@ on the gateway can read it; a `password_file` on the gateway keeps it out of the
 ### Saving and sending
 
 **Save** stores the file in the repository only; gateways keep their copy until it is sent.
-**Save and send** saves and then opens [Add to a gateway](#adding-a-file-to-a-gateway) for the
-saved entry. When the editor was opened from a gateway's OT connectors tab, or from a scan of a
-gateway, the button sends to that gateway without asking which one; libraries the connector file
-needs and the gateway lacks are sent first.
+When the editor was opened from a gateway's OT connectors tab, or from a scan of a gateway, **Save**
+then opens [Add to a gateway](#adding-a-file-to-a-gateway) for the saved entry, preset to that
+gateway; libraries the connector file needs and the gateway lacks are sent first.
 
 ### What the editor checks
 
@@ -110,6 +127,12 @@ Before saving, the editor validates the file with the same code as the docs site
 builder: TOML syntax, then the contract schema (`doc/contract/schemas/config.schema.json`) and
 each protocol's address shapes. Syntax errors are marked at their line; schema errors are listed
 with the key they concern, for example `device "Pump01" › point "flow" › datatype`.
+
+For OPC UA, it also makes the security checks the connector makes before it connects
+([OPC UA connector spec §3.3](connectors/opcua-connector-spec.md#33-policy-and-mode)): a policy or mode it does not
+know, a deprecated policy without `allow_deprecated_security`, the mode `none` with a secure
+policy, and `sign` or `sign_and_encrypt` with the policy `None`. The error shows at the field that
+sets the value, which may be in `[connection]` when the device takes its setting from there.
 
 Every name in a device's `points_from` must be a point library that exists for the file's
 protocol: one in the repository, or one the tedge-dot packages install (see
@@ -236,10 +259,22 @@ libraries:
   the Configuration tab, it leaves out entries without a type, which would replace the connector
   file with unrelated content. *Send configuration to device* installs one; *Edit in repository*
   opens it on the OT connectors page.
-- **Add connector file** installs a repository entry the gateway does not have yet: a connector
-  file, with the libraries it references, or a point library.
-- **Register a file on the gateway** makes a file that is already there, such as a packaged
-  `modbus.toml`, a configuration type, so you can take snapshots of it and send new versions.
+- **Add connector file** starts with a choice:
+  - *From the repository* installs a repository entry the gateway does not have yet: a connector
+    file, with the libraries it references, or a point library.
+  - *New file* opens the editor. When you save, the file is added to the repository and the send
+    dialog opens for this gateway; afterwards you are back on the tab. It needs the roles to add
+    repository entries.
+  - *Already on the gateway* registers a connector file, or a point library with its protocol,
+    that is already there, such as a packaged `modbus.toml`. The file becomes a configuration
+    type, so you can take snapshots of it and send new versions. Registering doesn't create or
+    send the file.
+- When the selected file has no repository entry, **Create connector file** (or **Create point
+  library**) opens the editor with its file name, and a library's protocol, fixed to the
+  registered type's. Saving offers to send it, as *New file* does. **Edit in repository** also
+  returns to the tab.
+- When the latest snapshot request for the selected file failed because the file isn't on the
+  gateway, the tab says that it is registered but missing, and how to put it there.
 
 Below them, **Namespaces** lists the namespace files this gateway's scans produced, with **Scan
 address space** when the gateway offers it ([Points from a namespace scan](#points-from-a-namespace-scan)).

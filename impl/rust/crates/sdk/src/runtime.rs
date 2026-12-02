@@ -740,6 +740,7 @@ pub async fn run_until_reloadable(
                 let device = config.devices[device_index].name.clone();
                 on_poll_result(
                     &device, result, &client, &config, &mut links, &mut publisher, &mut reporter,
+                    &subscribed,
                     &mut point_health, &mut reconnects, &meta_index,
                 ).await;
             }
@@ -764,6 +765,7 @@ pub async fn run_until_reloadable(
                 let device = config.devices[device_index].name.clone();
                 on_poll_result(
                     &device, result, &client, &config, &mut links, &mut publisher, &mut reporter,
+                    &subscribed,
                     &mut point_health, &mut reconnects, &meta_index,
                 ).await;
                 // A read that took longer than its points' interval left them due: read them
@@ -814,6 +816,7 @@ pub async fn run_until_reloadable(
                     let result = stamped(bounded(limits, "read", connector.read_points(&device, &points)).await);
                     on_poll_result(
                         &device, result, &client, &config, &mut links, &mut publisher, &mut reporter,
+                    &subscribed,
                         &mut point_health, &mut reconnects, &meta_index,
                     ).await;
                 }
@@ -873,7 +876,7 @@ pub async fn run_until_reloadable(
                         point_health.note(&device, &samples, true);
                     }
                     for s in samples {
-                        for mut s in reporter.offer(map_sample(s, &meta_index)) {
+                        for mut s in reporter.offer(map_sample(s, &meta_index), &subscribed) {
                             publisher.reading(&client, &mut s, &meta_index).await;
                         }
                     }
@@ -950,6 +953,7 @@ pub async fn run_until_reloadable(
                                     .or_insert_with(ReconnectEntry::new);
                             }
                             schedule = build_schedule(&config, &subscribed);
+                            reporter.invalidate();
                         }
                     }
                 }
@@ -963,7 +967,7 @@ pub async fn run_until_reloadable(
                 while let Some(mut sample) = next.take() {
                     stamp(std::slice::from_mut(&mut sample), delivered);
                     point_health.note(&sample.device.clone(), std::slice::from_ref(&sample), false);
-                    for mut sample in reporter.offer(map_sample(sample, &meta_index)) {
+                    for mut sample in reporter.offer(map_sample(sample, &meta_index), &subscribed) {
                         publisher.reading(&client, &mut sample, &meta_index).await;
                     }
                     taken += 1;
@@ -1094,6 +1098,7 @@ async fn on_poll_result(
     links: &mut LinkTracker,
     publisher: &mut Publisher,
     reporter: &mut Reporter,
+    subscribed: &HashSet<(usize, String)>,
     point_health: &mut PointHealth,
     reconnects: &mut HashMap<String, ReconnectEntry>,
     meta_index: &MetaIndex,
@@ -1118,7 +1123,7 @@ async fn on_poll_result(
         .then(|| samples.iter().find_map(|s| s.error.clone()))
         .flatten();
     for s in samples {
-        for mut s in reporter.offer(map_sample(s, meta_index)) {
+        for mut s in reporter.offer(map_sample(s, meta_index), subscribed) {
             publisher.reading(client, &mut s, meta_index).await;
         }
     }
@@ -1211,7 +1216,7 @@ pub async fn run_stdout_until(
                         split_link_lost(stamped(bounded(limits, "read", connector.read_points(&device, &points)).await));
                     for s in samples.iter_mut() {
                         s.device = device.clone();
-                        for mut s in reporter.offer(map_sample(s.clone(), &meta_index)) {
+                        for mut s in reporter.offer(map_sample(s.clone(), &meta_index), &subscribed) {
                             print_sample(&mut s, &mut seq_counters, &meta_index);
                         }
                     }
@@ -1276,7 +1281,7 @@ pub async fn run_stdout_until(
                         }
                     }
                     for s in reporter.heartbeat_result(caps.protocol, &device, &points, result) {
-                        for mut s in reporter.offer(map_sample(s, &meta_index)) {
+                        for mut s in reporter.offer(map_sample(s, &meta_index), &subscribed) {
                             print_sample(&mut s, &mut seq_counters, &meta_index);
                         }
                     }
@@ -1341,6 +1346,7 @@ pub async fn run_stdout_until(
                                     .or_insert_with(ReconnectEntry::new);
                             }
                             schedule = build_schedule(&config, &subscribed);
+                            reporter.invalidate();
                         }
                     }
                 }
@@ -1348,7 +1354,7 @@ pub async fn run_stdout_until(
             Some(sample) = sample_rx.recv() => {
                 let mut sample = sample;
                 stamp(std::slice::from_mut(&mut sample), OffsetDateTime::now_utc());
-                for mut sample in reporter.offer(map_sample(sample, &meta_index)) {
+                for mut sample in reporter.offer(map_sample(sample, &meta_index), &subscribed) {
                     print_sample(&mut sample, &mut seq_counters, &meta_index);
                 }
             }
@@ -1369,6 +1375,9 @@ struct Reporter {
     points: HashMap<(String, String), (usize, PointRef)>,
     /// Points already warned about a replayed sample without a source time.
     unstamped_replays: HashSet<(String, String)>,
+    /// Nothing is due before this time (since `epoch`), so a pass can be skipped until then; a
+    /// lower bound, `Duration::ZERO` meaning "look now". See [`ReportState::next_due`].
+    next: Duration,
 }
 
 impl Reporter {
@@ -1402,7 +1411,7 @@ impl Reporter {
                 points.insert(key, (device_index, point_ref(point, device.default_mode)));
             }
         }
-        Reporter { epoch, states, points, unstamped_replays: HashSet::new() }
+        Reporter { epoch, states, points, unstamped_replays: HashSet::new(), next: Duration::ZERO }
     }
 
     fn now(&self) -> Duration {
@@ -1411,19 +1420,31 @@ impl Reporter {
 
     /// The samples to publish now for this reading: none, the reading, or, for a replayed one, a
     /// held reading whose interval ended in source time first (§5.3).
-    fn offer(&mut self, sample: Sample) -> Vec<Sample> {
+    /// `subscribed` tells whether the point is pushed, and so whether its heartbeat is read on
+    /// demand (see [`due`](Self::due)).
+    fn offer(&mut self, sample: Sample, subscribed: &HashSet<(usize, String)>) -> Vec<Sample> {
         let now = self.now();
+        self.offer_at(sample, now, subscribed)
+    }
+
+    fn offer_at(&mut self, sample: Sample, now: Duration, subscribed: &HashSet<(usize, String)>) -> Vec<Sample> {
         let key = (sample.device.clone(), sample.point.clone());
         let Some(state) = self.states.get_mut(&key) else {
             return vec![sample];
         };
+        let pushed = self
+            .points
+            .get(&key)
+            .is_some_and(|(device_index, _)| subscribed.contains(&(*device_index, key.1.clone())));
         let obs = Obs::of(&sample);
         let quality = sample.quality;
+        let mut replayed_at = None;
         if sample.replayed {
             match sample.source_ts {
                 Some(src) => {
-                    let src = Duration::from_millis(u64::try_from(src.unix_timestamp_nanos() / 1_000_000).unwrap_or(0));
-                    return state.offer_replayed(sample, obs, quality, src, now);
+                    replayed_at = Some(Duration::from_millis(
+                        u64::try_from(src.unix_timestamp_nanos() / 1_000_000).unwrap_or(0),
+                    ));
                 }
                 None => {
                     if self.unstamped_replays.insert(key) {
@@ -1435,14 +1456,41 @@ impl Reporter {
                 }
             }
         }
-        state.offer(sample, obs, quality, now).into_iter().collect()
+        let out = match replayed_at {
+            Some(src) => state.offer_replayed(sample, obs, quality, src, now),
+            None => state.offer(sample, obs, quality, now).into_iter().collect(),
+        };
+        // The offer may have held the reading, armed a debounce or started a replay. A polled
+        // point's heartbeat is its next poll, so only a pushed one's pulls the bound in.
+        if let Some(at) = state.next_due(pushed) {
+            self.next = self.next.min(at);
+        }
+        out
+    }
+
+    /// The subscriptions changed: which points are pushed decides which heartbeats are read.
+    fn invalidate(&mut self) {
+        self.next = Duration::ZERO;
     }
 
     /// Held readings to publish now, and the heartbeat reads due, per device index.
     fn due(&mut self, subscribed: &HashSet<(usize, String)>) -> (Vec<Sample>, HashMap<usize, Vec<PointRef>>) {
         let now = self.now();
+        self.due_at(now, subscribed)
+    }
+
+    fn due_at(
+        &mut self,
+        now: Duration,
+        subscribed: &HashSet<(usize, String)>,
+    ) -> (Vec<Sample>, HashMap<usize, Vec<PointRef>>) {
         let mut publish = Vec::new();
         let mut reads: HashMap<usize, Vec<PointRef>> = HashMap::new();
+        // Nothing of any point is due yet: a pass would visit every point to find that out.
+        if now < self.next {
+            return (publish, reads);
+        }
+        let mut next = Duration::MAX;
         for (key, state) in self.states.iter_mut() {
             let (device_index, point) = &self.points[key];
             let pushed = subscribed.contains(&(*device_index, point.id.clone()));
@@ -1451,7 +1499,11 @@ impl Reporter {
             if due.read {
                 reads.entry(*device_index).or_default().push(point.clone());
             }
+            if let Some(at) = state.next_due(pushed) {
+                next = next.min(at);
+            }
         }
+        self.next = next;
         (publish, reads)
     }
 
@@ -1518,19 +1570,29 @@ impl Reporter {
     /// The device reconnected: publish each of its points' next reading.
     fn reset_device(&mut self, device: &str) {
         let now = self.now();
+        self.reset_device_at(device, now);
+    }
+
+    fn reset_device_at(&mut self, device: &str, now: Duration) {
         for ((d, _), state) in self.states.iter_mut() {
             if d == device {
                 state.reset(now);
             }
         }
+        self.next = Duration::ZERO; // every state of the device starts over: look at once
     }
 
     /// The broker session was restored: a reading published while it was away may be lost.
     fn reset_all(&mut self) {
         let now = self.now();
+        self.reset_all_at(now);
+    }
+
+    fn reset_all_at(&mut self, now: Duration) {
         for state in self.states.values_mut() {
             state.reset(now);
         }
+        self.next = Duration::ZERO;
     }
 }
 
@@ -4383,7 +4445,7 @@ protocol_address = {}
         );
         assert_eq!(failed.len(), 2);
         assert!(failed.iter().all(|s| s.quality == Quality::Bad && s.error.is_some()));
-        assert!(failed.into_iter().all(|s| !reporter.offer(s).is_empty()));
+        assert!(failed.into_iter().all(|s| !reporter.offer(s, &HashSet::new()).is_empty()));
 
         // `Unsupported` (or no sample for a point) means the point cannot be read on demand.
         assert!(reporter
@@ -4394,6 +4456,276 @@ protocol_address = {}
         assert!(!reporter.states.get_mut(&key).unwrap().due(later, true).read);
         let temp = ("srv".to_string(), "temp".to_string());
         assert!(reporter.states.get_mut(&temp).unwrap().due(later, true).read);
+    }
+
+    /// The reporting pass may be skipped until the reporter's bound (`Reporter::next`): the same
+    /// random script of live and replayed readings, resets and push-state changes is run through
+    /// two reporters over points with mixed policies, one forced to make a full pass on every
+    /// tick (as before) and one that skips; both must publish the same readings at the same steps
+    /// and ask for the same heartbeat reads.
+    mod skipping_passes {
+        use super::*;
+        use proptest::prelude::*;
+
+        const POLICIES: [&str; 8] = [
+            "{ on_change = true }",
+            "{ deadband = 1.5 }",
+            "{ min_interval = \"800ms\" }",
+            "{ max_interval = \"2s\" }",
+            "{ on_change = true, debounce = \"300ms\" }",
+            "{ on_change = true, min_interval = \"1s\", max_interval = \"3s\" }",
+            "{ debounce = \"500ms\", min_interval = \"1500ms\", max_interval = \"4s\" }",
+            "{ deadband = 1.5, debounce = \"200ms\", max_interval = \"2500ms\" }",
+        ];
+        const POINTS: usize = 4;
+        /// The decisions of `decide`.
+        const NO_DATA: usize = 1;
+        const BAD_READING: usize = 2;
+
+        #[derive(Clone, Debug)]
+        enum Ev {
+            Offer { point: usize, value: i8, bad: bool },
+            /// A replayed reading; the source clock moves by `src_ms` first.
+            Replay { point: usize, value: i8, src_ms: u16 },
+            ResetAll,
+            ResetDevice,
+            TogglePushed(usize),
+            Advance(u16),
+        }
+
+        fn events() -> impl Strategy<Value = Vec<Ev>> {
+            prop::collection::vec(
+                prop_oneof![
+                    6 => (0..POINTS, -3i8..3, prop::bool::weighted(0.05))
+                        .prop_map(|(point, value, bad)| Ev::Offer { point, value, bad }),
+                    4 => (0..POINTS, -3i8..3, 1u16..4000)
+                        .prop_map(|(point, value, src_ms)| Ev::Replay { point, value, src_ms }),
+                    1 => Just(Ev::ResetAll),
+                    1 => Just(Ev::ResetDevice),
+                    1 => (0..POINTS).prop_map(Ev::TogglePushed),
+                    8 => (1u16..1500).prop_map(Ev::Advance),
+                ],
+                1..200,
+            )
+        }
+
+        fn reporter_for(policies: &[usize]) -> Reporter {
+            let mut toml = String::from(
+                "[connector]\nprotocol = \"opcua\"\n\n[[device]]\nname = \"srv\"\nprotocol_address = {}\n",
+            );
+            for (i, p) in policies.iter().enumerate() {
+                toml.push_str(&format!(
+                    "\n  [[device.point]]\n  id = \"p{i}\"\n  datatype = \"float64\"\n  address = {{}}\n  report = {}\n",
+                    POLICIES[*p]
+                ));
+            }
+            let config: ConnectorConfig = toml::from_str(&toml).unwrap();
+            Reporter::new(&config)
+        }
+
+        /// A reading of `point`; `src` makes it a replayed one with that source time.
+        fn reading(point: &PointRef, value: i8, bad: bool, src: Option<Duration>) -> Sample {
+            Sample {
+                ts: OffsetDateTime::UNIX_EPOCH,
+                source_ts: src.map(|d| OffsetDateTime::UNIX_EPOCH + d),
+                replayed: src.is_some(),
+                device: "srv".to_string(),
+                protocol: "opcua",
+                point: point.id.clone(),
+                mode: point.mode,
+                datatype: point.datatype,
+                value: (!bad).then_some(crate::model::Value::Number(value as f64)),
+                raw: Vec::new(),
+                raw_group: 1,
+                quality: if bad { Quality::Bad } else { Quality::Good },
+                unit: None,
+                addr: serde_json::json!({}),
+                seq: None,
+                error: bad.then(|| "bad".to_string()),
+                source_value: None,
+            }
+        }
+
+        /// A decision both runs must take alike: a function of the step and the point only.
+        /// `which` tells the decisions of one step apart (no data, bad reading).
+        fn decide(step: usize, point: usize, one_in: usize, which: usize) -> bool {
+            (step * 2654435761 + point * 40503 + which * 97).is_multiple_of(one_in)
+        }
+
+        fn replaying(reporter: &Reporter, point: usize) -> bool {
+            let key = ("srv".to_string(), format!("p{point}"));
+            reporter.states[&key].is_replaying()
+        }
+
+        /// What a run saw, besides its log: replays started, ended by a live reading, ended idle.
+        #[derive(Default, Debug)]
+        struct Seen {
+            full_passes: usize,
+            replays: usize,
+            live_ends: usize,
+            idle_ends: usize,
+        }
+
+        /// Run the script; `skipping` keeps the reporter's bound, otherwise every pass is full.
+        /// Returns the log of what was published or asked for, one sorted batch per step.
+        fn run(policies: &[usize], script: &[Ev], skipping: bool) -> (Vec<String>, Seen) {
+            let mut reporter = reporter_for(policies);
+            let refs: Vec<PointRef> = (0..POINTS)
+                .map(|i| reporter.points[&("srv".to_string(), format!("p{i}"))].1.clone())
+                .collect();
+            let mut subscribed: HashSet<(usize, String)> = (0..POINTS).map(|i| (0, format!("p{i}"))).collect();
+            let mut now = Duration::from_secs(1);
+            let mut src = Duration::from_secs(5_000_000);
+            let (mut log, mut seen) = (Vec::new(), Seen::default());
+            for (step, ev) in script.iter().enumerate() {
+                let mut batch: Vec<String> = Vec::new();
+                match ev {
+                    Ev::Advance(ms) => now += Duration::from_millis(*ms as u64),
+                    Ev::Offer { point, value, bad } => {
+                        if replaying(&reporter, *point) {
+                            seen.live_ends += 1;
+                        }
+                        for s in reporter.offer_at(reading(&refs[*point], *value, *bad, None), now, &subscribed) {
+                            batch.push(format!("offer {} {:?}", s.point, s.value));
+                        }
+                    }
+                    Ev::Replay { point, value, src_ms } => {
+                        if !replaying(&reporter, *point) {
+                            seen.replays += 1;
+                        }
+                        src += Duration::from_millis(*src_ms as u64);
+                        for s in reporter.offer_at(reading(&refs[*point], *value, false, Some(src)), now, &subscribed) {
+                            batch.push(format!("replay {} {:?} {:?}", s.point, s.value, s.source_ts));
+                        }
+                    }
+                    Ev::ResetAll => reporter.reset_all_at(now),
+                    Ev::ResetDevice => reporter.reset_device_at("srv", now),
+                    Ev::TogglePushed(point) => {
+                        let key = (0, format!("p{point}"));
+                        if !subscribed.remove(&key) {
+                            subscribed.insert(key);
+                        }
+                        reporter.invalidate();
+                    }
+                }
+                // The tick: a pass of the reporting policy, then the heartbeat reads it asks for.
+                if !skipping {
+                    reporter.next = Duration::ZERO;
+                }
+                if reporter.next <= now {
+                    seen.full_passes += 1;
+                }
+                let was: Vec<bool> = (0..POINTS).map(|i| replaying(&reporter, i)).collect();
+                let (held, reads) = reporter.due_at(now, &subscribed);
+                seen.idle_ends += (0..POINTS).filter(|&i| was[i] && !replaying(&reporter, i)).count();
+                for s in held {
+                    batch.push(format!("held {} {:?} {:?}", s.point, s.value, s.source_ts));
+                }
+                for (device_index, points) in reads {
+                    for point in points {
+                        batch.push(format!("read {device_index} {}", point.id));
+                        let k: usize = point.id[1..].parse().unwrap();
+                        if decide(step, k, 6, NO_DATA) {
+                            reporter.no_data("srv", &point.id);
+                        } else {
+                            let bad = decide(step, k, 9, BAD_READING);
+                            let sample = reading(&refs[k], ((step / 5 + k * 3) % 4) as i8, bad, None);
+                            for s in reporter.offer_at(sample, now, &subscribed) {
+                                batch.push(format!("heartbeat {} {:?}", s.point, s.value));
+                            }
+                        }
+                    }
+                }
+                batch.sort();
+                log.extend(batch.into_iter().map(|line| format!("{step} {line}")));
+            }
+            (log, seen)
+        }
+
+        proptest! {
+            #[test]
+            fn skipping_a_pass_changes_nothing(
+                policies in prop::collection::vec(0..POLICIES.len(), POINTS),
+                script in events(),
+            ) {
+                let (full, _) = run(&policies, &script, false);
+                let (skip, _) = run(&policies, &script, true);
+                prop_assert_eq!(full, skip);
+            }
+        }
+
+        /// The replays the proptest compares do happen: started again and again, ended by a live
+        /// reading and by going idle, over policies that hold, debounce and beat.
+        #[test]
+        fn replays_are_compared() {
+            let policies = [5, 6, 7, 2];
+            let mut script = Vec::new();
+            for round in 0..30usize {
+                for i in 0..12usize {
+                    let (point, value) = ((round + i) % POINTS, ((round * 7 + i) % 5) as i8 - 2);
+                    script.push(Ev::Replay { point, value, src_ms: (100 + i * 300) as u16 });
+                    script.push(Ev::Advance(40));
+                }
+                if round % 2 == 0 {
+                    for point in 0..POINTS {
+                        script.push(Ev::Offer { point, value: round as i8 % 3, bad: false }); // live: ends it
+                    }
+                }
+                script.extend((0..10).map(|_| Ev::Advance(450))); // idle past REPLAY_IDLE
+            }
+            let (full, seen) = run(&policies, &script, false);
+            let (skip, seen_skip) = run(&policies, &script, true);
+            assert_eq!(full, skip);
+            assert!(seen.replays >= 60 && seen.live_ends >= 40 && seen.idle_ends >= 40, "{seen:?}");
+            assert!(full.len() > 300, "only {} lines compared", full.len());
+            assert!(seen_skip.full_passes < seen.full_passes / 2, "{seen_skip:?} vs {seen:?}");
+        }
+
+        /// A reset makes an unreadable point readable again, so its heartbeat comes back: earlier
+        /// than the bound the reporter had computed while the point was unreadable (there was
+        /// none). The random script meets this only rarely.
+        #[test]
+        fn a_reset_rearms_the_heartbeat_of_an_unreadable_point() {
+            let mut reporter = reporter_for(&[3, 3, 3, 3]); // a heartbeat every 2 s
+            let subscribed: HashSet<(usize, String)> = (0..POINTS).map(|i| (0, format!("p{i}"))).collect();
+            let secs = Duration::from_secs;
+            let (_, reads) = reporter.due_at(secs(2), &subscribed);
+            assert_eq!(reads.values().map(Vec::len).sum::<usize>(), POINTS, "every point is asked at 2 s");
+            for i in 0..POINTS {
+                reporter.no_data("srv", &format!("p{i}")); // none of them can be read on demand
+            }
+            let (_, reads) = reporter.due_at(secs(4), &subscribed);
+            assert!(reads.is_empty(), "unreadable points are not asked again");
+            assert_eq!(reporter.next, Duration::MAX, "nothing is due any more");
+            reporter.reset_all_at(secs(10));
+            let (_, reads) = reporter.due_at(secs(12), &subscribed);
+            assert_eq!(reads.values().map(Vec::len).sum::<usize>(), POINTS, "readable again, asked at 12 s");
+        }
+
+        /// A polled point's heartbeat is its next poll, so its readings leave the bound alone; a
+        /// pushed point's heartbeat read is due max_interval after its reading.
+        #[test]
+        fn only_a_pushed_reading_pulls_the_bound_in() {
+            let mut reporter = reporter_for(&[3, 3, 3, 3]); // a heartbeat every 2 s
+            let p0 = reporter.points[&("srv".to_string(), "p0".to_string())].1.clone();
+            let secs = Duration::from_secs;
+            let polled: HashSet<(usize, String)> = HashSet::new();
+            reporter.due_at(secs(1), &polled);
+            assert_eq!(reporter.next, Duration::MAX, "nothing pushed, nothing to read on demand");
+            reporter.offer_at(reading(&p0, 1, false, None), secs(1), &polled);
+            assert_eq!(reporter.next, Duration::MAX, "a polled reading leaves the bound alone");
+            let pushed: HashSet<(usize, String)> = [(0, "p0".to_string())].into();
+            reporter.offer_at(reading(&p0, 2, false, None), secs(1), &pushed);
+            assert_eq!(reporter.next, secs(3), "a pushed one's heartbeat read is due 2 s later");
+        }
+
+        /// The comparison must not be vacuous: with these policies the bound does let ticks go by.
+        #[test]
+        fn the_bound_skips_most_passes() {
+            let script: Vec<Ev> = (0..200).map(|_| Ev::Advance(50)).collect();
+            let (_, seen) = run(&[3, 3, 3, 3], &script, true); // a heartbeat only
+            assert!(seen.full_passes < 20, "{} full passes in {} ticks", seen.full_passes, script.len());
+        }
     }
 
     /// A replayed sample's intervals run on its source time, so a burst of history keeps the
@@ -4443,12 +4775,12 @@ protocol_address = {}
         let mut published = 0;
         for i in 0..30 {
             let ts = start + time::Duration::seconds(i);
-            published += reporter.offer(sample(i as f64, Some(ts), true)).len();
+            published += reporter.offer(sample(i as f64, Some(ts), true), &HashSet::new()).len();
         }
         assert_eq!(published, 3);
 
         // Without a source time the sample is live: held behind the interval on the runtime clock.
-        assert!(reporter.offer(sample(99.0, None, true)).is_empty());
+        assert!(reporter.offer(sample(99.0, None, true), &HashSet::new()).is_empty());
         assert!(reporter.unstamped_replays.contains(&("pi".to_string(), "temp".to_string())));
     }
 

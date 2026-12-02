@@ -245,9 +245,12 @@ static void check_held_item_owns_its_address(void) {
 /* ---- the policy in the runtime ------------------------------------------------
  * A fake module under the real runtime loop, in stdout mode: a flat polled
  * point, a pushed point nothing is pushed for, and a trap-like pushed point
- * that has nothing to read on demand. */
+ * that has nothing to read on demand. A second device has one pushed point
+ * whose second reading the policy holds: with no other point to look at, only
+ * the reporting pass's bound (dev->report_next) brings that reading out. */
 
 static int trap_reads = 0;
+static int held_drains = 0;
 
 static int fake_configure(tdot_connector_t *self, tdot_config_t *cfg, char *err,
                           size_t errlen) {
@@ -290,8 +293,19 @@ static int fake_subscribe(tdot_connector_t *self, tdot_device_t *dev, char *err,
 
 static int fake_drain(tdot_connector_t *self, tdot_device_t *dev, tdot_sample_sink_t sink,
                       void *ctx) {
-    (void)self, (void)dev, (void)sink, (void)ctx;
-    return 0; /* nothing is ever pushed */
+    (void)self;
+    if (strcmp(dev->name, "e") != 0)
+        return 0; /* nothing is ever pushed on device d */
+    /* Two different readings one tick apart, then silence: the second falls
+     * within min_interval and is held. */
+    if (++held_drains <= 2) {
+        tdot_sample_t s;
+        tdot_sample_init(&s);
+        s.value.kind = TDOT_VAL_NUM;
+        s.value.num = held_drains;
+        sink(ctx, dev, &dev->points[0], &s);
+    }
+    return 0;
 }
 
 static void fake_disconnect(tdot_connector_t *self, tdot_device_t *dev) {
@@ -317,7 +331,10 @@ static void check_policy_in_the_runtime(void) {
           "  [[device.point]]\n  id = \"flat\"\n  datatype = \"uint16\"\n  address = {}\n"
           "  report = { on_change = true }\n"
           "  [[device.point]]\n  id = \"pushed\"\n  datatype = \"uint16\"\n  address = {}\n"
-          "  [[device.point]]\n  id = \"trap\"\n  datatype = \"uint16\"\n  address = {}\n",
+          "  [[device.point]]\n  id = \"trap\"\n  datatype = \"uint16\"\n  address = {}\n"
+          "[[device]]\nname = \"e\"\nprotocol_address = {}\n"
+          "  [[device.point]]\n  id = \"held\"\n  datatype = \"uint16\"\n  address = {}\n"
+          "  report = { min_interval = \"300ms\", max_interval = \"0\" }\n",
           fp);
     fclose(fp);
 
@@ -352,7 +369,8 @@ static void check_policy_in_the_runtime(void) {
           "the runtime run failed or read the trap point more than once (exit %d)",
           WIFEXITED(status) ? WEXITSTATUS(status) : -1);
 
-    int flat = 0, pushed = 0, trap = 0;
+    int flat = 0, pushed = 0, trap = 0, held = 0;
+    double held_last = 0;
     double last_seq = 0;
     fp = fopen(out_path, "r");
     char line[4096];
@@ -372,6 +390,10 @@ static void check_policy_in_the_runtime(void) {
             pushed++;
         } else if (strcmp(id, "trap") == 0) {
             trap++;
+        } else if (strcmp(id, "held") == 0) {
+            held++;
+            const cJSON *v = cJSON_GetObjectItem(sample, "value");
+            held_last = cJSON_IsNumber(v) ? v->valuedouble : -1;
         }
         cJSON_Delete(sample);
     }
@@ -384,6 +406,10 @@ static void check_policy_in_the_runtime(void) {
     /* Nothing pushed: only the on-demand heartbeat reads publish it. */
     CHECK(pushed >= 1 && pushed <= 3, "pushed: expected 1-3 heartbeat reads, got %d", pushed);
     CHECK(trap == 0, "trap: nothing to read must publish nothing, got %d", trap);
+    /* The first reading at once, the held second one when min_interval ends. */
+    CHECK(held == 2 && held_last == 2,
+          "held: expected both pushed readings, the second released later, got %d (last %g)",
+          held, held_last);
 
     char cmd[300];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);

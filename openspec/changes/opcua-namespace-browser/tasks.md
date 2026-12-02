@@ -39,7 +39,7 @@
 - [x] 5.6 Update `ui/README.md` (what you get, requirements: opcua-scan on the gateway) and the plugin description in `package.json`. Verify `npm test`, `npm run typecheck` and `npm run build` pass.
 
 - [x] 5.7 Scan with the connector paused: `pause_connector` in the scan script (set the connector file aside, put it back on every exit, a newer file wins, a `BadTooManySessions` hint) and in the dialog (switch, and *Scan with the connector paused* after that failure). Verify `operations/tests/test_scan_address_space.sh` and a scan of the Kassow controller on ThinEdgeChicago.
-- [x] 5.8 *Save and send* in the editor, preset to the gateway it was opened for (OT connectors tab, scan's gateway, back from the picker), and the note that Save alone changes no gateway.
+- [x] 5.8 After saving, the editor offers to send the file to the gateway it was opened for (OT connectors tab, scan's gateway, back from the picker); it uses the editor context of #147.
 - [x] 5.9 Secrets on screen: masked password fields with a show button, blurred values in the TOML view with *Show passwords*, masked repository preview on the OT connectors tab (`ui/src/shared/secrets.ts`).
 
 ## 6. Documentation and release

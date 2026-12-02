@@ -113,3 +113,12 @@ ts_jitter = "50ms"
 publish_interval = "100ms"
 group_by = ["time", "frame:100ms", "frame:500ms", "sample:1s", "sample:1s:mean,min,max"]
 rates = [100000]
+
+[[scenario]]
+name = "report-push"
+description = "30,000 pushed points on one device, without and with the packaged report policy: what the reporting pass costs per tick (issue #88)"
+push = true
+devices = 1
+points = 30000
+report = ["none", "{ max_interval = \"30m\" }"]
+rates = [10000]
