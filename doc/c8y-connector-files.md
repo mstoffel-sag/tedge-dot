@@ -117,9 +117,10 @@ on the gateway can read it; a `password_file` on the gateway keeps it out of the
 ### Saving and sending
 
 **Save** stores the file in the repository only; gateways keep their copy until it is sent.
-When the editor was opened from a gateway's OT connectors tab, or from a scan of a gateway, **Save**
-then opens [Add to a gateway](#adding-a-file-to-a-gateway) for the saved entry, preset to that
-gateway; libraries the connector file needs and the gateway lacks are sent first.
+**Save and send** saves and then opens [Add to a gateway](#adding-a-file-to-a-gateway) for the
+saved entry. When the editor was opened from a gateway's OT connectors tab, or from a scan of a
+gateway, the button sends to that gateway without asking which one; libraries the connector file
+needs and the gateway lacks are sent first.
 
 ### What the editor checks
 

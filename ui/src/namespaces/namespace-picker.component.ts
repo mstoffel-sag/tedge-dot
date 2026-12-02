@@ -903,7 +903,7 @@ export class NamespacePickerComponent {
       text: written.text,
       note: `${what} Not saved yet.${written.keptLayout ? '' : ' The file could not keep its layout and comments, so it was written anew; check it before saving.'}`,
     });
-    // The scan's gateway is where the editor offers to send the file after saving.
+    // The scan's gateway is where the editor's Save and send puts the file.
     const gateway = this.metadata?.gatewayId;
     void this.router.navigate(['/ot-connectors', entryId], gateway ? { queryParams: { gateway } } : {});
   }

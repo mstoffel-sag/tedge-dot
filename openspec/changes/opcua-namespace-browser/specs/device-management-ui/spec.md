@@ -213,12 +213,13 @@ scan again with it paused when a scan failed because the server had no session l
 - **WHEN** a scan fails with `BadTooManySessions`
 - **THEN** the dialog explains it and offers *Scan with the connector paused*, which repeats the scan with the same scope and `pause_connector`
 
-### Requirement: Send after saving
-Opened for a gateway (from its OT connectors tab, or from a scan of that gateway), the editor SHALL,
-after saving, open the send dialog for the saved entry, preset to that gateway.
+### Requirement: Save and send
+The editor SHALL say that saving changes only the repository, and SHALL offer *Save and send*, which
+saves and opens the send dialog for the saved entry, preset to the gateway the editor was opened
+for (from its OT connectors tab, or from a scan of that gateway).
 
 #### Scenario: Points added for a scanned device
-- **WHEN** a user adds points from a scan of ThinEdgeChicago and saves it
+- **WHEN** a user adds points from a scan of ThinEdgeChicago and selects *Save and send*
 - **THEN** the entry is saved and sent to ThinEdgeChicago, with the point libraries it needs
 
 ### Requirement: Secrets on screen

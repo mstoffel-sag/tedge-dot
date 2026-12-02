@@ -30,8 +30,8 @@ import {
 } from '../shared/naming';
 import { PendingFileService } from '../shared/pending-file.service';
 import { PickerContextService } from '../shared/picker-context.service';
-import { secretRanges } from '../shared/secrets';
 import { followFileName, packagedClash, serviceNameOf, setServiceName } from '../shared/service-name';
+import { secretRanges } from '../shared/secrets';
 import { emitLibraryToml, writeKeepingLayout } from '../shared/toml-write';
 import { TOML_LANGUAGE_ID, tomlLanguage } from '../shared/toml-language';
 import { type ValidationResult, describePointer, isValid, validateConnectorFile, validateLibraryFile } from '../shared/validation';
@@ -77,10 +77,10 @@ const MARKER_OWNER = 'tedge-dot';
           @if (copyNote(); as note) {
             <div class="alert alert-info" role="status">{{ note }}</div>
           }
-          @if (gatewayNote(); as note) {
+          @if (handedNote(); as note) {
             <div class="alert alert-info" role="status">{{ note }}</div>
           }
-          @if (handedNote(); as note) {
+          @if (gatewayNote(); as note) {
             <div class="alert alert-info" role="status">{{ note }}</div>
           }
           <div class="row">
@@ -265,12 +265,18 @@ const MARKER_OWNER = 'tedge-dot';
               ? 'To save, give the entry a name and a valid library name, and fix the problems listed above.'
               : 'To save, give the entry a name and a valid file name, and fix the problems listed above.') | translate }}
           </span>
+        } @else if (canSaveAndSend()) {
+          <span class="text-muted small">
+            {{ 'Save stores the file in the repository only: gateways keep their copy until you send it.' | translate }}
+          </span>
         }
         <div class="m-l-auto">
           <button class="btn btn-default" type="button" [title]="'Cancel' | translate" (click)="cancel()">{{ 'Cancel' | translate }}</button>
           <button
-            class="btn btn-primary"
+            class="btn"
             type="button"
+            [class.btn-default]="canSaveAndSend()"
+            [class.btn-primary]="!canSaveAndSend()"
             [class.btn-pending]="saving()"
             [attr.aria-busy]="saving()"
             [title]="'Save' | translate"
@@ -279,6 +285,19 @@ const MARKER_OWNER = 'tedge-dot';
           >
             {{ 'Save' | translate }}
           </button>
+          @if (canSaveAndSend()) {
+            <button
+              class="btn btn-primary"
+              type="button"
+              [class.btn-pending]="saving()"
+              [attr.aria-busy]="saving()"
+              [title]="'Save and send…' | translate"
+              [disabled]="!canSave() || saving()"
+              (click)="save(true)"
+            >
+              {{ 'Save and send…' | translate }}
+            </button>
+          }
         </div>
       </div>
     </div>
@@ -352,11 +371,6 @@ export class ConnectorEditorComponent {
   /** Where handed content came from, e.g. points from a namespace file; until it is saved. */
   readonly handedNote = signal<string | undefined>(undefined);
   readonly view = signal<'form' | 'toml'>('form');
-  /** Where the TOML view's secrets are (blurred until shown). */
-  readonly secrets = computed(() => secretRanges(this.content()));
-  readonly hasSecrets = computed(() => this.secrets().length > 0);
-  readonly showSecrets = signal(false);
-  private secretDecorations?: Monaco.editor.IEditorDecorationsCollection;
   /** Where the editor was opened from: a gateway's tab, and for a new file maybe a fixed file. */
   readonly context = signal<EditorContext>({});
   /** The gateway whose tab opened the editor, once loaded, for its name. */
@@ -385,6 +399,13 @@ export class ConnectorEditorComponent {
       (fixed ? ` ${name} lists ${fixed.path}, so ${fixed.kind === 'library' ? 'the protocol and library name stay as they are' : 'the file name stays as it is'}.` : '')
     );
   });
+  /** Where the TOML view's secrets are (blurred until shown). */
+  readonly secrets = computed(() => secretRanges(this.content()));
+  readonly hasSecrets = computed(() => this.secrets().length > 0);
+  readonly showSecrets = signal(false);
+  private secretDecorations?: Monaco.editor.IEditorDecorationsCollection;
+  /** Without a gateway from the tab, Save and send asks for one. */
+  readonly canSaveAndSend = computed(() => !this.context().gatewayId);
 
   readonly heading = computed(() =>
     this.isNew()
@@ -453,12 +474,12 @@ export class ConnectorEditorComponent {
 
   constructor() {
     effect(() => this.applyMarkers(this.result()));
-    effect(() => this.applySecretMask(this.showSecrets() ? [] : this.secrets()));
     // The service name of a new connector file follows its file name.
     effect(() => {
       this.fileName();
       untracked(() => this.followServiceName());
     });
+    effect(() => this.applySecretMask(this.showSecrets() ? [] : this.secrets()));
     // An uploaded file's name is checked at once: c8y-form-group marks only a touched field.
     effect(() => {
       if (this.fileTouched()) {
@@ -806,9 +827,10 @@ export class ConnectorEditorComponent {
   }
 
   /**
-   * Stores the file in the repository. Opened from a gateway's tab, it then offers to send the file there.
+   * Stores the file in the repository. With `send`, then puts it on the editor's gateway, or asks
+   * for one: saving alone changes no gateway.
    */
-  async save(): Promise<void> {
+  async save(send = false): Promise<void> {
     if (!this.canSave()) {
       return;
     }
@@ -834,6 +856,9 @@ export class ConnectorEditorComponent {
       const entryId = saved?.id ?? this.entry()?.id;
       if (gatewayId && entryId !== undefined) {
         await this.offerSend(entryId, gatewayId);
+      } else if (send && saved) {
+        this.navigate({ commands: ['/ot-connectors'], queryParams: {} });
+        this.bsModal.show(SendToGatewayComponent, { initialState: { entry: saved }, class: 'modal-lg', ignoreBackdropClick: true });
       } else {
         this.navigate({ commands: ['/ot-connectors'], queryParams: {} });
       }

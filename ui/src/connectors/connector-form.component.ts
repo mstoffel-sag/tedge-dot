@@ -38,8 +38,8 @@ import {
   type FieldKind,
   type ShapeField,
 } from '../shared/form-model';
-import { isSecretKey } from '../shared/secrets';
 import { linkSecurity, securityChoices } from '../shared/opcua-security';
+import { isSecretKey } from '../shared/secrets';
 import { type FieldProblem } from '../shared/validation';
 
 // The form view of a connector file: the sections and fields of the docs site's config builder
