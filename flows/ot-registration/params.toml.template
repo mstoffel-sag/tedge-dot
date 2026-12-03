@@ -13,3 +13,13 @@ command_capabilities = "ot_write,ot_write_coil,parameter_update"
 # address details from the link status `info`) is published as a retained twin fragment, e.g.
 # "c8y_ModbusDevice" makes it appear on the Cumulocity child device. Empty -> no twin published.
 twin_fragment = ""
+
+# Fragment that marks each registered OT device as a device in the cloud inventory, published as
+# an empty retained twin object (te/device/<device>///twin/<marker> = {}). The thin-edge c8y mapper
+# creates child devices without c8y_IsDevice unless c8y.smartrest.child_device.create_with_device_marker
+# is set, and without it the device is missing from the Cumulocity device list. Devices registered
+# before this setting get the marker the next time the mapper registers them (after a restart).
+# A device overrides it in its connector config: meta = { registration = { device_marker = false } }
+# for no marker, or a fragment name of its own.
+# Empty -> no marker.
+device_marker = "c8y_IsDevice"

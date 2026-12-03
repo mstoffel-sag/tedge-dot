@@ -161,6 +161,11 @@ pub struct DeviceConfig {
     /// smallest value among them.
     #[serde(default)]
     pub max_inflight: Option<i64>,
+    /// Free-form device metadata (§3.1), echoed verbatim as `meta` in the device's link status.
+    /// Flows read per-device hints from it (e.g. `meta.registration.device_marker`); the
+    /// connector and runtime never interpret it.
+    #[serde(default)]
+    pub meta: Option<serde_json::Value>,
 }
 
 // The opaque protocol tables may hold credentials (an SNMP USM password, an OPC UA user
@@ -192,6 +197,7 @@ impl fmt::Debug for DeviceConfig {
             .field("report", &self.report)
             .field("grouping", &self.grouping)
             .field("measurement", &self.measurement)
+            .field("meta", &self.meta)
             .finish()
     }
 }

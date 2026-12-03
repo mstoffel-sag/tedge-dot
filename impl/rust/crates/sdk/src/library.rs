@@ -96,6 +96,7 @@ const DEVICE_KEYS: &[&str] = &[
     "grouping",
     "batch",
     "max_inflight",
+    "meta",
 ];
 const POINT_KEYS: &[&str] = &[
     "id",
@@ -687,6 +688,7 @@ fn expand(doc: &mut Value, base_dir: &Path) -> Result<(), String> {
             .and_then(|()| check_grouping(device))
             .and_then(|()| device.get("measurement").map_or(Ok(()), |m| crate::measure::check_measurement(m, false)))
             .and_then(|()| crate::concurrency::check_positive(device, "max_inflight"))
+            .and_then(|()| check_type(device, "meta", Value::is_table, "a table"))
             .map_err(|e| format!("device '{name}': {e}"))?;
         // Checked here rather than left to the typed parse, because an empty string would
         // otherwise be accepted as a type and silently behave like an absent one — and the C
@@ -2153,13 +2155,20 @@ protocol_address = { unit_id = 1 }
         // Every unknown key of a table is listed, in byte order whatever the file order and
         // whether the value is a scalar or a table, so both loaders name the same keys.
         assert_eq!(
-            refused(config("", "zeta = 1\npolling_interval = \"10s\"\nalpha_tbl = { a = 1 }", "")),
+            refused(config("", "zulu = 1\npolling_interval = \"10s\"\nalpha_tbl = { a = 1 }", "")),
             "unknown keys in device 'plc-1': 'alpha_tbl', \
-             'polling_interval' (did you mean 'poll_interval'?), 'zeta'"
+             'polling_interval' (did you mean 'poll_interval'?), 'zulu'"
         );
+        // A device's meta is free-form but must be a table, as a point's is.
+        let err = refused(config("", "meta = \"x\"", ""));
+        assert!(err.contains("device 'plc-1': meta must be a table"), "{err}");
         // The free-form objects are not checked.
         resolve(
-            &config("[connection]\nwhatever = 1", "", "meta = { anything = 1 }"),
+            &config(
+                "[connection]\nwhatever = 1",
+                "meta = { registration = { device_marker = false }, anything = 1 }",
+                "meta = { anything = 1 }",
+            ),
             dir.path(),
         )
         .expect("connection, protocol_address, address and meta are free-form");

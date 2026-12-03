@@ -404,6 +404,10 @@
           "minimum": 1,
           "default": 4,
           "description": "Requests in flight to this device's endpoint (§5.6); devices sharing an endpoint use the smallest value among them."
+        },
+        "meta": {
+          "type": "object",
+          "description": "Free-form device metadata (§3.1), echoed verbatim as 'meta' in the device's link status. Never interpreted by the connector; flows read per-device hints from it, e.g. meta.registration.device_marker (a fragment name, or false for none) for the registration flow."
         }
       },
       "allOf": [

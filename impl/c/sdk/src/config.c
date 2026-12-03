@@ -37,7 +37,7 @@ static const char *const DEVICE_KEYS[] = {
     "name",         "type",        "protocol_address", "poll_interval",
     "sampling_interval", "default_mode", "points_from", "point",
     "enabled",      "report",      "measurement",      "grouping",
-    "batch",        "max_inflight", NULL};
+    "batch",        "max_inflight", "meta", NULL};
 static const char *const POINT_KEYS[] = {
     "id",      "mode",   "datatype", "endianness",  "word_order",
     "poll_interval", "sampling_interval", "address", "access", "unit", "name",
@@ -2467,6 +2467,15 @@ tdot_config_t *tdot_config_load(const char *path, char *err, size_t errlen) {
             }
             dev->type = trim_in_place(d.u.s);
         }
+        /* Free-form device metadata (§3.1), echoed on the link status for the
+         * flows; never interpreted here. */
+        if (check_shape(dt, "meta", SHAPE_TABLE, "", why, sizeof why) != 0) {
+            snprintf(err, errlen, "%s: device '%s': %s", path, dev->name, why);
+            goto fail;
+        }
+        toml_table_t *dmeta = toml_table_in(dt, "meta");
+        if (dmeta)
+            dev->meta_json = toml_table_to_json_string(dmeta);
         dev->protocol_address = toml_table_in(dt, "protocol_address");
         if (!dev->protocol_address) {
             snprintf(err, errlen, "%s: device %s missing protocol_address",
@@ -2582,6 +2591,7 @@ static void free_contents(tdot_config_t *cfg, bool keep_path) {
         free(dev->points_from);
         free(dev->name);
         free(dev->type);
+        free(dev->meta_json);
         cJSON_Delete(dev->report_table);
         cJSON_Delete(dev->grouping_table);
         naming_free(&dev->measurement);

@@ -206,6 +206,10 @@ typedef struct tdot_device {
      * status so the registration flow can use it as the entity type. NULL when
      * nothing declares one. */
     char *type;
+    /* Free-form [device.meta] serialized to JSON, NULL when absent. Echoed as
+     * `meta` on the link status for the flows (e.g. meta.registration);
+     * never interpreted by the runtime or the connector. */
+    char *meta_json;
     toml_table_t *protocol_address; /* protocol-specific, borrowed */
     double poll_interval_s;
     double sampling_interval_s; /* as written; negative: unset */

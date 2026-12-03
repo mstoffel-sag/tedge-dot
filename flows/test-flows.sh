@@ -688,6 +688,36 @@ check_params "registration: publishes twin fragment from info" ot-registration \
   'twin_fragment = "c8y_ModbusDevice"' \
   '[te/device/plc1/ot/modbus/status/link] {"status":"connected","info":{"protocol":"modbus","transport":"tcp","host":"127.0.0.1","port":502,"unit_id":1}}' \
   '[te/device/plc1///twin/c8y_ModbusDevice] {"protocol":"modbus","transport":"tcp","host":"127.0.0.1","port":502,"unit_id":1}'
+check "registration: marks the child as a device (c8y_IsDevice by default)" ot-registration \
+  '[te/device/plc1/ot/modbus/status/link] {"status":"connected"}' \
+  '[te/device/plc1///twin/c8y_IsDevice] {}'
+check_params "registration: device_marker names the marker fragment" ot-registration \
+  'device_marker = "acme_IsMachine"' \
+  '[te/device/plc1/ot/modbus/status/link] {"status":"connected"}' \
+  '[te/device/plc1///twin/acme_IsMachine] {}'
+check_count "registration: the marker is published once per device" ot-registration \
+  $'[te/device/plc1/ot/modbus/status/link] {"status":"connected"}\n[te/device/plc1/ot/modbus/status/link] {"status":"connected"}' \
+  '[te/device/plc1///twin/c8y_IsDevice]' 1
+rtmp="$(flow_with_params ot-registration 'device_marker = ""')"
+check_absent "registration: an empty device_marker publishes no marker" "$rtmp" \
+  '[te/device/plc1/ot/modbus/status/link] {"status":"connected"}' \
+  '[te/device/plc1//]' '///twin/'
+check_absent "registration: a device's meta device_marker = false publishes no marker" ot-registration \
+  '[te/device/plc1/ot/modbus/status/link] {"status":"connected","meta":{"registration":{"device_marker":false}}}' \
+  '[te/device/plc1//]' '///twin/'
+check "registration: a device's meta device_marker names its marker" ot-registration \
+  '[te/device/plc1/ot/modbus/status/link] {"status":"connected","meta":{"registration":{"device_marker":"acme_IsMachine"}}}' \
+  '[te/device/plc1///twin/acme_IsMachine] {}'
+check_absent "registration: a device's meta marker wins over the default" ot-registration \
+  '[te/device/plc1/ot/modbus/status/link] {"status":"connected","meta":{"registration":{"device_marker":"acme_IsMachine"}}}' \
+  '[te/device/plc1///twin/acme_IsMachine] {}' 'twin/c8y_IsDevice'
+check "registration: a device's meta marker wins over an empty flow param" "$rtmp" \
+  '[te/device/plc1/ot/modbus/status/link] {"status":"connected","meta":{"registration":{"device_marker":"c8y_IsDevice"}}}' \
+  '[te/device/plc1///twin/c8y_IsDevice] {}'
+check "registration: a device meta without a marker keeps the default" ot-registration \
+  '[te/device/plc1/ot/modbus/status/link] {"status":"connected","meta":{"site":"hall 3"}}' \
+  '[te/device/plc1///twin/c8y_IsDevice] {}'
+rm -rf "$rtmp"
 
 # --- ot-parameter-state (samples + write results -> twin parameter sets) ---
 # Samples echo the point's access; writable points (or meta.parameter opt-ins) are parameters.
