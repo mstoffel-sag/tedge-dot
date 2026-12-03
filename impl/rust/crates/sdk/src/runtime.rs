@@ -3198,6 +3198,11 @@ fn link_payload(
             .map(|p| serde_json::Value::String(p.id.clone()))
             .collect();
         obj.insert("points".into(), serde_json::Value::Array(points));
+        // The device's free-form meta (§3.1), verbatim, so a flow can read per-device hints
+        // such as meta.registration.device_marker.
+        if let Some(meta @ serde_json::Value::Object(_)) = &device.meta {
+            obj.insert("meta".into(), meta.clone());
+        }
     }
     if report.status == LinkStatus::Connected {
         obj.insert("since".into(), serde_json::Value::String(format_rfc3339_ms(now)));
@@ -3956,6 +3961,34 @@ protocol_address = { host = "127.0.0.1" }
             link_payload(&new_device, &added, now)["type"],
             serde_json::json!("acme-boiler-v2")
         );
+    }
+
+    /// A device's `meta` table reaches its link status verbatim, so the registration flow can
+    /// read per-device hints from it; a device without one carries no `meta`.
+    #[test]
+    fn link_payload_echoes_the_device_meta() {
+        const CONFIG: &str = r#"
+[connector]
+protocol = "modbus"
+
+[[device]]
+name = "plc-1"
+protocol_address = { host = "127.0.0.1" }
+meta = { registration = { device_marker = false }, site = "hall 3" }
+
+[[device]]
+name = "plc-2"
+protocol_address = { host = "127.0.0.2" }
+"#;
+        let config: ConnectorConfig = toml::from_str(CONFIG).unwrap();
+        let now = OffsetDateTime::UNIX_EPOCH;
+        let plc1 = LinkReport::new("plc-1".to_string(), LinkStatus::Connected, None);
+        let plc2 = LinkReport::new("plc-2".to_string(), LinkStatus::Connected, None);
+        assert_eq!(
+            link_payload(&plc1, &config, now)["meta"],
+            serde_json::json!({ "registration": { "device_marker": false }, "site": "hall 3" })
+        );
+        assert!(link_payload(&plc2, &config, now).get("meta").is_none());
     }
 
     /// The retained link status lists the device's configured points, from the configuration

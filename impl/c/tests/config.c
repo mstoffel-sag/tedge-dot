@@ -1474,9 +1474,9 @@ static void check_unknown_keys(void) {
         /* Every unknown key is listed, in byte order: tomlc99 keeps file order
          * and puts tables last, the Rust parser sorts. */
         {"several keys", "",
-         "zeta = 1\npolling_interval = \"10s\"\nalpha_tbl = { a = 1 }\n", "", "",
+         "zulu = 1\npolling_interval = \"10s\"\nalpha_tbl = { a = 1 }\n", "", "",
          "unknown keys in device 'plc-1': 'alpha_tbl', "
-         "'polling_interval' (did you mean 'poll_interval'?), 'zeta'"},
+         "'polling_interval' (did you mean 'poll_interval'?), 'zulu'"},
     };
     for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
         char body[1024];
@@ -1489,10 +1489,18 @@ static void check_unknown_keys(void) {
         check_body_rejected(cases[i].what, &s, body, cases[i].message);
     }
 
+    /* A device's meta is free-form but must be a table, as a point's is. */
+    check_body_rejected("a device meta that is not a table", &s,
+                        "[connector]\nprotocol = \"modbus\"\n"
+                        "[[device]]\nname = \"plc-1\"\nprotocol_address = { unit_id = 1 }\n"
+                        "meta = \"x\"\n",
+                        "device 'plc-1': meta must be a table");
+
     /* The free-form objects are not checked. */
     write_file(&s, "etc/modbus.toml",
                "[connector]\nprotocol = \"modbus\"\n[connection]\nwhatever = 1\n"
                "[[device]]\nname = \"plc-1\"\nprotocol_address = { unit_id = 1 }\n"
+               "meta = { registration = { device_marker = false }, anything = 1 }\n"
                "[[device.point]]\nid = \"t\"\ndatatype = \"uint16\"\n"
                "address = { address = 1 }\nmeta = { anything = 1 }\n");
     char err[256] = "";

@@ -332,6 +332,15 @@ static void publish_link_status(rt_t *rt, tdot_device_t *dev) {
     cJSON *points = cJSON_AddArrayToObject(obj, "points");
     for (size_t j = 0; points && j < dev->npoints; j++)
         cJSON_AddItemToArray(points, cJSON_CreateString(dev->points[j].id));
+    /* The device's free-form meta (§3.1), verbatim, so a flow can read
+     * per-device hints such as meta.registration.device_marker. */
+    if (dev->meta_json) {
+        cJSON *meta = cJSON_Parse(dev->meta_json);
+        if (meta && cJSON_IsObject(meta))
+            cJSON_AddItemToObject(obj, "meta", meta);
+        else
+            cJSON_Delete(meta);
+    }
     cJSON_AddStringToObject(obj, "since", ts);
     if (dev->link != TDOT_LINK_CONNECTED && dev->link_reason[0])
         cJSON_AddStringToObject(obj, "reason", dev->link_reason);

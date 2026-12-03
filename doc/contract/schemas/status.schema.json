@@ -37,6 +37,10 @@
           "items": { "type": "string", "minLength": 1 },
           "description": "The id of every point configured on the device, in configuration order. Republished with the status whenever the configuration changes, so a consumer keeping state per point (the parameter twin) can tell a point that was removed from one that is merely not sampled — a write-only point never is."
         },
+        "meta": {
+          "type": "object",
+          "description": "The device's free-form meta table (§3.1), verbatim, when the configuration declares one; flows read per-device hints from it (e.g. meta.registration.device_marker)."
+        },
         "since": { "type": "string", "format": "date-time" },
         "reason": { "type": "string" },
         "info": {

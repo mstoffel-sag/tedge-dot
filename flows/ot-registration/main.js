@@ -79,6 +79,7 @@ export function onMessage(message, context) {
   let status = "connected";
   let info = null;
   let declaredType = null;
+  let declaredMarker; // undefined: the device does not say, use the flow's device_marker
   try {
     const payload = JSON.parse(decoder.decode(message.payload));
     if (typeof payload?.status === "string") status = payload.status;
@@ -86,6 +87,10 @@ export function onMessage(message, context) {
     // The device type the connector was configured with (contract §3.1) — what the points
     // describe, which is a far better entity type than "<protocol>-device".
     if (typeof payload?.type === "string" && payload.type) declaredType = payload.type;
+    // The device's own marker from its config meta (contract §8): a fragment name, or false
+    // for none. Anything else is ignored and the flow's device_marker applies.
+    const m = payload?.meta?.registration?.device_marker;
+    if (m === false || (typeof m === "string" && m.trim())) declaredMarker = m;
   } catch (_e) {
     // tolerate empty/non-JSON payloads
   }
@@ -125,8 +130,11 @@ export function onMessage(message, context) {
   // Mark the child as a device in the cloud inventory. The thin-edge c8y mapper creates child
   // devices without c8y_IsDevice unless c8y.smartrest.child_device.create_with_device_marker is
   // set, so they drop out of the device list and has(c8y_IsDevice) queries. An empty twin object
-  // becomes {"<marker>":{}} on the managed object. Empty param -> no marker.
-  const marker = String(context.config?.device_marker ?? "c8y_IsDevice").trim();
+  // becomes {"<marker>":{}} on the managed object. A device's meta.registration.device_marker
+  // wins over the flow's device_marker; false or an empty param -> no marker.
+  const marker = declaredMarker === false
+    ? ""
+    : String(declaredMarker ?? context.config?.device_marker ?? "c8y_IsDevice").trim();
   if (marker) {
     out.push({
       topic: `te/device/${device}///twin/${marker}`,

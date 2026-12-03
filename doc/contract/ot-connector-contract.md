@@ -124,6 +124,7 @@ report        = { on_change = true }  # optional: default reporting policy for t
 measurement   = { type = "c8y_Sensor" }   # optional: this device's measurement naming (§5.5)
 grouping      = { by = "frame", window = "500ms" }  # optional: this device's grouping policy (§5.5)
 max_inflight  = 2               # optional: requests in flight to this device's endpoint (§5.6)
+meta          = { registration = { device_marker = false } }  # optional, free-form: echoed on the link status for flows (§8)
 
   [[device.point]]
   id       = "<point-id>"       # unique within the device; appears in topics
@@ -1445,6 +1446,12 @@ labels live here rather than in the sample envelope.
   few-hundred-point device passes 10 KiB — and an MQTT client with a small default packet limit
   must have it raised (the Rust runtime allows 1 MiB). Device names are unique only within one
   connector, so a consumer keeps the list per device *and* protocol.
+
+  `meta` is the device's free-form `meta` table, verbatim, present when the configuration
+  declares one. Like a point's `meta` in a sample, the connector never interprets it; it carries
+  per-device hints for flows. The registration flow reads `meta.registration.device_marker`: a
+  fragment name marks the device with that fragment instead of the flow's default
+  (`c8y_IsDevice`), and `false` publishes no marker for the device.
 
   with `status` ∈ `{"connected","disconnected","degraded"}` and an optional `reason`.
 

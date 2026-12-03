@@ -254,8 +254,11 @@ so the sample already carries the scaled, mapped value.
 an empty retained twin `te/device/<device>///twin/c8y_IsDevice` = `{}`, which the c8y mapper turns
 into the `c8y_IsDevice` fragment. thin-edge.io creates child devices without it unless
 `c8y.smartrest.child_device.create_with_device_marker` is set, and such a device is missing from the
-Cumulocity device list. `device_marker` names the fragment; empty turns the marker off. Devices
-registered before get it the next time the mapper registers them (after a mapper restart).
+Cumulocity device list. `device_marker` names the fragment; empty turns the marker off. A device
+can override it in its connector config with `meta = { registration = { device_marker = false } }`
+(no marker for that device) or a fragment name of its own; the connector echoes the device's
+`meta` on its link status, where the flow reads it. Devices registered before get the marker the
+next time the mapper registers them (after a mapper restart).
 `ot-registration` can additionally publish the connector's device descriptor as a digital-twin
 fragment (`twin_fragment`, e.g. `c8y_ModbusDevice`). It also reads each connector's capability
 descriptor and gives every device with methods (`access = "call_method"` points) the
