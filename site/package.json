@@ -31,14 +31,14 @@
     "mdast-util-gfm": "^3.1.0",
     "micromark-extension-gfm": "^3.0.0",
     "preact": "^10.29.8",
-    "sharp": "^0.35.5",
+    "sharp": "^0.35.6",
     "smol-toml": "^1.6.1",
     "starlight-links-validator": "^0.27.0",
     "unist-util-visit": "^5.2.0",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
-    "playwright": "^1.65.1",
-    "vitest": "^5.1.1"
+    "playwright": "^1.65.2",
+    "vitest": "^5.1.2"
   }
 }
