@@ -778,49 +778,7 @@ pub async fn run_until_reloadable(
                 progress.mark();
             }
             _ = tick.tick() => {
-                let now = Instant::now();
-                // Gather due points grouped by device. A device still being read keeps its
-                // points due, so they are read as soon as its read returns.
-                let mut due: HashMap<usize, Vec<PointRef>> = HashMap::new();
-                for entry in schedule.iter_mut() {
-                    if entry.next_due <= now && !reading.contains(&entry.device_index) {
-                        due.entry(entry.device_index).or_default().push(entry.point.clone());
-                        entry.next_due = next_due(entry.next_due, entry.interval, now);
-                    }
-                }
-                for (device_index, points) in due {
-                    // One read per device: a device still being read skips this round.
-                    if reading.contains(&device_index) {
-                        continue;
-                    }
-                    let device = config.devices[device_index].name.clone();
-                    // A module that hands out a reader is read from a task of its own, within the
-                    // endpoint's budget (§5.6); the result comes back on `read_rx`.
-                    if let Some(reader) = connector.reader(&device) {
-                        // A device due to be reconnected is not read first: the reconnect below
-                        // needs it idle, and its transport is what failed.
-                        if reconnects.get(&device).is_some_and(|e| e.due <= now) {
-                            continue;
-                        }
-                        reading.insert(device_index);
-                        let budgets = budgets.clone();
-                        let done = read_tx.clone();
-                        tokio::spawn(async move {
-                            let inflight = budgets.acquire(device_index, reader.wanted(&points)).await;
-                            let result = stamped(bounded(limits, "read", reader.read_points(&points, &inflight)).await);
-                            drop(inflight);
-                            let _ = done.send((device_index, result)).await;
-                        });
-                        continue;
-                    }
-                    let result = stamped(bounded(limits, "read", connector.read_points(&device, &points)).await);
-                    on_poll_result(
-                        &device, result, &client, &config, &mut links, &mut publisher, &mut reporter,
-                    &subscribed,
-                        &mut point_health, &mut reconnects, &meta_index,
-                    ).await;
-                }
-                // Pushed points are off the schedule above, so no failing read reveals a dead
+                // Pushed points are off the poll schedule, so no failing read reveals a dead
                 // session behind them: ask the connector whether push delivery is still live.
                 let pushed = pushed_devices(&subscribed, &schedule);
                 for &(device_index, polled) in &pushed {
@@ -896,6 +854,53 @@ pub async fn run_until_reloadable(
                         links.note_poll(&client, &device, true, None, &config).await;
                         publisher.set_stale(&device, false);
                     }
+                }
+                // The poll comes after the subscription check and the heartbeat reads above:
+                // they skip a device with a read in flight (§5.6), and a read started here
+                // would make every device it polls look busy to them on every tick, so a
+                // pushed point beside polled ones would never get its heartbeat. Here a busy
+                // device is one whose read from an earlier tick has not returned yet.
+                let now = Instant::now();
+                // Gather due points grouped by device. A device still being read keeps its
+                // points due, so they are read as soon as its read returns.
+                let mut due: HashMap<usize, Vec<PointRef>> = HashMap::new();
+                for entry in schedule.iter_mut() {
+                    if entry.next_due <= now && !reading.contains(&entry.device_index) {
+                        due.entry(entry.device_index).or_default().push(entry.point.clone());
+                        entry.next_due = next_due(entry.next_due, entry.interval, now);
+                    }
+                }
+                for (device_index, points) in due {
+                    // One read per device: a device still being read skips this round.
+                    if reading.contains(&device_index) {
+                        continue;
+                    }
+                    let device = config.devices[device_index].name.clone();
+                    // A module that hands out a reader is read from a task of its own, within the
+                    // endpoint's budget (§5.6); the result comes back on `read_rx`.
+                    if let Some(reader) = connector.reader(&device) {
+                        // A device due to be reconnected is not read first: the reconnect below
+                        // needs it idle, and its transport is what failed.
+                        if reconnects.get(&device).is_some_and(|e| e.due <= now) {
+                            continue;
+                        }
+                        reading.insert(device_index);
+                        let budgets = budgets.clone();
+                        let done = read_tx.clone();
+                        tokio::spawn(async move {
+                            let inflight = budgets.acquire(device_index, reader.wanted(&points)).await;
+                            let result = stamped(bounded(limits, "read", reader.read_points(&points, &inflight)).await);
+                            drop(inflight);
+                            let _ = done.send((device_index, result)).await;
+                        });
+                        continue;
+                    }
+                    let result = stamped(bounded(limits, "read", connector.read_points(&device, &points)).await);
+                    on_poll_result(
+                        &device, result, &client, &config, &mut links, &mut publisher, &mut reporter,
+                    &subscribed,
+                        &mut point_health, &mut reconnects, &meta_index,
+                    ).await;
                 }
                 // The loop completed an iteration: samples published, reconnects attempted.
                 // A supervisor watching this marker restarts the connector if it stops moving.
