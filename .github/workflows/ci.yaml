@@ -1,11 +1,16 @@
 name: CI
 
+# Prose-only changes (READMEs, the docs site, change notes) cannot change a build or test
+# result; docs.yaml checks them. No check of this workflow is required for merging, so a
+# skipped run does not block the pull request.
 on:
   push:
     branches: [main]
-  # Prose-only changes (READMEs, the docs site, change notes) cannot change a build or test
-  # result; docs.yaml checks them. No check of this workflow is required for merging, so a
-  # skipped run does not block the pull request.
+    paths-ignore:
+      - "**/*.md"
+      - "site/**"
+      - "changes/**"
+      - "LICENSE"
   pull_request:
     paths-ignore:
       - "**/*.md"
@@ -35,6 +40,38 @@ env:
   BASE_REGISTRY: ghcr.io/thin-edge/tedge-dot/mirror
 
 jobs:
+  # Which of the narrowly scoped, expensive jobs below (C build, C e2e, fuzz smoke, OPC UA
+  # interop) this pull request needs, from the paths it changes (ci/changed-areas.sh). Pushes to
+  # main and manual runs select all of them, and so does any failure to list the changes. The
+  # gated jobs run unless their area is explicitly `false`, so a failed or silent `changes` job
+  # runs everything rather than skipping anything.
+  changes:
+    name: Changed areas
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      c: ${{ steps.areas.outputs.c }}
+      e2e_c: ${{ steps.areas.outputs.e2e_c }}
+      fuzz: ${{ steps.areas.outputs.fuzz }}
+      interop: ${{ steps.areas.outputs.interop }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: areas
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "${{ github.event_name }}" != pull_request ]; then
+            ci/changed-areas.sh --all
+          elif files=$(gh pr diff "$PR" --repo "$GITHUB_REPOSITORY" --name-only); then
+            ci/changed-areas.sh <<< "$files"
+          else
+            echo "::warning::could not list the pull request's files; running every job"
+            ci/changed-areas.sh --all
+          fi | tee -a "$GITHUB_OUTPUT"
+
   test:
     name: Rust build & unit/property tests
     runs-on: ubuntu-latest
@@ -133,6 +170,8 @@ jobs:
   # ring; its unit tests run under ASan+UBSan and TSan (the `c` job runs them unsanitized).
   c-sanitize:
     name: C sanitizers (aveva-pi)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.c != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -152,6 +191,8 @@ jobs:
 
   fuzz-smoke:
     name: Fuzz smoke (30s per target)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.fuzz != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -176,13 +217,11 @@ jobs:
 
   c:
     name: C build & conformance (${{ matrix.protocol }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.c != 'false' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      # Capped like the e2e matrices below: every job of this matrix starts Docker stacks too, and
-      # all the matrices run at once, so uncapped they added to the image pulls that hit
-      # `toomanyrequests: Rate exceeded`.
-      max-parallel: 2
       matrix:
         # aveva-pi: its simulator is HTTPS with authentication, not a demo endpoint; the
         # e2e-c job runs the whole suite against the C build instead of a smoke test.
@@ -256,10 +295,6 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      # Capped like the e2e matrices below: every job of this matrix starts Docker stacks too, and
-      # all the matrices run at once, so uncapped they added to the image pulls that hit
-      # `toomanyrequests: Rate exceeded`.
-      max-parallel: 2
       matrix:
         protocol: [modbus, opcua, canbus, canopen, profibus, snmp, aveva-pi]
     steps:
@@ -279,14 +314,10 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      # Capped so fewer stacks pull the broker image at the same moment. The pre-pull in the
-      # `_e2e` recipe already retries a throttled pull, and GitHub runners share their egress IP
-      # with every other Actions user, so this only thins out our own share of the traffic —
-      # but between the two, `toomanyrequests: Rate exceeded` stops failing whole runs. Each
-      # matrix runs in three waves of jobs that take 1-3 minutes, so the cost is small. Two, not
-      # three: this matrix, its Rust/C twin, the C build and the conformance matrices all run at
-      # once, and three per matrix still ran into throttled pulls.
-      max-parallel: 2
+      # No max-parallel cap on this or the other Docker matrices any more: their images come
+      # from the GHCR mirror and the prebuilt flows base (flows-base.yaml), not from the
+      # shared-quota registries whose `toomanyrequests` throttling the cap of 2 worked around,
+      # and the cap made each matrix run in four waves, most of CI's wall-clock time (#158).
       matrix:
         protocol: [modbus, opcua, canbus, canopen, profibus, snmp, aveva-pi]
     steps:
@@ -315,17 +346,11 @@ jobs:
 
   e2e-c:
     name: e2e, C connector (${{ matrix.protocol }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.e2e_c != 'false' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      # Capped so fewer stacks pull the broker image at the same moment. The pre-pull in the
-      # `_e2e` recipe already retries a throttled pull, and GitHub runners share their egress IP
-      # with every other Actions user, so this only thins out our own share of the traffic —
-      # but between the two, `toomanyrequests: Rate exceeded` stops failing whole runs. Each
-      # matrix runs in three waves of jobs that take 1-3 minutes, so the cost is small. Two, not
-      # three: this matrix, its Rust/C twin, the C build and the conformance matrices all run at
-      # once, and three per matrix still ran into throttled pulls.
-      max-parallel: 2
       matrix:
         protocol: [modbus, opcua, canbus, canopen, profibus, snmp, aveva-pi]
     steps:
@@ -358,6 +383,8 @@ jobs:
   # heavier -- five .NET servers -- which is why `just test-e2e` does not pull it in.
   interop:
     name: interop, UA-.NETStandard (${{ matrix.impl }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.interop != 'false' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
