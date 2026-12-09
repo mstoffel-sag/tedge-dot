@@ -10,8 +10,8 @@
 # CI overrides BASE_REGISTRY with the GHCR mirror of .github/mirror-images.txt.
 ARG BASE_REGISTRY=public.ecr.aws/docker/library
 FROM ${BASE_REGISTRY}/debian:bookworm-slim
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends snmp snmptrapd \
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends snmp snmptrapd \
     && rm -rf /var/lib/apt/lists/*
 COPY connectors/snmp/sim/send-trap /usr/local/bin/send-trap
 COPY connectors/snmp/sim/entrypoint.sh /entrypoint.sh

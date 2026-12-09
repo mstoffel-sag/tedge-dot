@@ -15,6 +15,9 @@ VERSION := `awk -F '"' '/^version = /{print $2; exit}' impl/rust/Cargo.toml`
 # Points cargo at the Rust workspace without leaving the repository root.
 MANIFEST := "--manifest-path impl/rust/Cargo.toml"
 
+# Prebuilt base of the e2e flows runner (`just flows-base`, .github/workflows/flows-base.yaml).
+FLOWS_BASE_IMAGE := "ghcr.io/thin-edge/tedge-dot/flows-base"
+
 # --- implementation capabilities ------------------------------------------------------------
 #
 # The Rust and C implementations run the SAME system tests, which is how parity is proven.
@@ -328,11 +331,42 @@ _e2e proto impl args:
         [ -n "$cap" ] && skips+=(--skip "requires:$cap")
     done <<< "$caps"
     just venv
+    just flows-base
     just _pull-stack-images connectors/{{proto}}/docker-compose.yaml
     just _prebuild-stack-images connectors/{{proto}}/docker-compose.yaml
     ./.venv/bin/python -m robot \
         --outputdir "$outdir" --variable IMPL:{{impl}} "${skips[@]+"${skips[@]}"}" {{args}} \
         connectors/{{proto}}/tests/
+
+# The e2e flows runner's base image (connectors/_shared/Dockerfile.flows-base: Debian and
+# thin-edge.io from the `main` channel), which Dockerfile.flows builds FROM. It is published to GHCR, tagged with the git blob hash of its
+# Dockerfile, by .github/workflows/flows-base.yaml. Order: a local copy of that tag, a pull of
+# it, and only then a local build -- the one path that needs apt and thin-edge.io's repository,
+# taken when the Dockerfile changed in this branch or GHCR is unreachable. See issue #158.
+# Make the flows runner's base image available as tedge-dot-flows-base:local (pull, else build).
+flows-base:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    file=connectors/_shared/Dockerfile.flows-base
+    tag=$(git hash-object "$file" | cut -c1-12)
+    local_tag=tedge-dot-flows-base:$tag
+    remote={{FLOWS_BASE_IMAGE}}:$tag
+    if ! docker image inspect "$local_tag" >/dev/null 2>&1; then
+        pulled=
+        for attempt in 1 2 3; do
+            if docker pull -q "$remote" >/dev/null 2>&1; then pulled=1; break; fi
+            sleep $((attempt * 5))
+        done
+        if [ -n "$pulled" ]; then
+            docker tag "$remote" "$local_tag"
+            echo "pulled flows base $remote"
+        else
+            echo "flows base $remote not available; building $file locally" >&2
+            docker build -q --build-arg BASE_REGISTRY="${BASE_REGISTRY:-public.ecr.aws/docker/library}" \
+                -t "$local_tag" - < "$file" >/dev/null || exit 1
+        fi
+    fi
+    docker tag "$local_tag" tedge-dot-flows-base:local
 
 # Pull the stack's registry images -- runtime `image:`s and the `FROM` images of everything it
 # builds -- once, before any suite starts, so no suite or build touches a registry for them.
@@ -376,6 +410,7 @@ e2e-up proto impl="rust":
     export IMPL={{impl}} BROKER_PORT=1884
     export $(just _sim-port {{proto}})
     [ "{{impl}}" = "c" ] && export CONNECTOR_DOCKERFILE=connectors/_shared/Dockerfile.connector-c || true
+    just flows-base
     docker compose -p tedge-dot-{{proto}}-manual -f connectors/{{proto}}/docker-compose.yaml up -d --build --wait
     echo "stack up: broker on localhost:1884 (canbus/canopen: see the compose file)"
 

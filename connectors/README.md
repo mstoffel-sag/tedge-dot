@@ -18,6 +18,7 @@ connectors/
     requirements.txt            # base Robot deps (robotframework, paho-mqtt, DeviceLibrary)
     Dockerfile.flows            # cloud-free flows runner: tedge (main channel) as the
     flows-entrypoint.sh         #   user-defined mapper "ot" running ../flows against the broker
+    Dockerfile.flows-base       #   its base (Debian + tedge), prebuilt on GHCR: `just flows-base`
     Dockerfile.connector-c      # the C implementation (impl/c/) built for any stack (ARG PROTOCOL)
 
   <proto>/                      # one directory per OT protocol

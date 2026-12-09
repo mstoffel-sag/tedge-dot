@@ -10,8 +10,8 @@ ARG BASE_REGISTRY=public.ecr.aws/docker/library
 
 FROM ${BASE_REGISTRY}/debian:bookworm AS build
 ARG PROTOCOL=modbus
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
         build-essential cmake ninja-build pkg-config git ca-certificates python3 perl file \
         libmodbus-dev libmosquitto-dev libcjson-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -31,8 +31,8 @@ RUN --mount=type=cache,id=tedge-dot-c-build-${PROTOCOL},target=/src/build \
 
 FROM ${BASE_REGISTRY}/debian:bookworm-slim
 ARG PROTOCOL=modbus
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
         netcat-openbsd ca-certificates iproute2 kmod libmodbus5 libmosquitto1 libcjson1 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /usr/local/bin/tedge-dot /usr/bin/tedge-dot

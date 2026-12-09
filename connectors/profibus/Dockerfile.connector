@@ -12,8 +12,8 @@ ARG BASE_REGISTRY=public.ecr.aws/docker/library
 ARG PROTOCOL=profibus
 
 FROM ${BASE_REGISTRY}/rust:1-bookworm AS build
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends libudev-dev pkg-config clang libclang-dev \
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends libudev-dev pkg-config clang libclang-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
@@ -24,8 +24,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cp /src/impl/rust/target/release/tedge-dot /usr/local/bin/tedge-dot
 
 FROM ${BASE_REGISTRY}/debian:bookworm-slim
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends netcat-openbsd ca-certificates \
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends netcat-openbsd ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /usr/local/bin/tedge-dot /usr/bin/tedge-dot
 COPY connectors/profibus/connector.toml /etc/connector.toml
