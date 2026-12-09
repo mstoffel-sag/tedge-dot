@@ -447,6 +447,12 @@ add_executable(tedge-dot-management-cleanup tests/management_cleanup.c)
 target_link_libraries(tedge-dot-management-cleanup PRIVATE tedge_dot_sdk)
 add_test(NAME management-cleanup COMMAND tedge-dot-management-cleanup)
 
+# Grouped output keeps a reconnected device stale until it delivers again, so
+# `by = "sample"` does not republish values from before the link dropped.
+add_executable(tedge-dot-stale-reconnect tests/stale_reconnect.c)
+target_link_libraries(tedge-dot-stale-reconnect PRIVATE tedge_dot_sdk)
+add_test(NAME stale-reconnect COMMAND tedge-dot-stale-reconnect)
+
 # OPC UA: the PKI directory and certificate trust over the PKI vectors the Rust build
 # validates too (connectors/opcua/conformance/tools/genpki.py; needs Python + cryptography).
 if(TDOT_OPCUA)

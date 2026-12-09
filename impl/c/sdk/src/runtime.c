@@ -221,6 +221,12 @@ static void publish_item(rt_t *rt, tdot_device_t *dev, tdot_point_t *pt,
                          const tdot_report_item_t *item) {
     bool measured = false;
     if (rt->batcher) {
+        /* A good reading from a connected device vouches for it again after a
+         * reconnect (connect_device); a poll pass also clears it when it ends
+         * healthy, but a push-only device has no poll pass. */
+        if (item->sample.quality == TDOT_Q_GOOD && dev->link == TDOT_LINK_CONNECTED)
+            tdot_batcher_set_stale(rt->batcher, (size_t)(dev - rt->cfg->devices), false,
+                                   mono_ns());
         tdot_routing_t r = tdot_batcher_offer(
             rt->batcher, (size_t)(dev - rt->cfg->devices), (size_t)(pt - dev->points), pt,
             &item->sample, item->ts_ms, mono_ns(), publish_measurement, rt);
@@ -437,6 +443,13 @@ static void connect_device(rt_t *rt, tdot_device_t *dev) {
         reset_device_reports(dev);
         arm_subscriptions(rt, dev);
         publish_link(rt, dev, TDOT_LINK_CONNECTED);
+        /* What the slots of grouped output hold dates from before the link
+         * dropped: the device stays stale (§5.5) until it delivers again, as
+         * in Rust, which clears it on the first healthy read, not on connect.
+         * Otherwise `by = "sample"` republishes the old values, newly stamped,
+         * until the next poll. */
+        tdot_batcher_set_stale(rt->batcher, (size_t)(dev - rt->cfg->devices), true,
+                               mono_ns());
     } else {
         clear_subscriptions(rt, dev);
         logmsg("warn", "device %s: connect failed: %s", dev->name, err);
@@ -1910,6 +1923,11 @@ static void report_pass(rt_t *rt, const run_ctl_t *ctl) {
         dev->report_next = INT64_MAX;
         bool transport_down = false;
         size_t bad = 0, read = 0;
+        /* One read time for the pass (contract §5.4), as the poll pass of a
+         * module that reads one point per call: timed at its first read's
+         * completion, so the heartbeat reads of a device that come due together
+         * share one grouped measurement, as Rust's single read_points call does. */
+        double read_ms = 0;
         int64_t next = INT64_MAX; /* the earliest due time of the points visited */
         /* Only the points with a policy (schedule.h): the others publish every
          * reading as it comes and have nothing to do here. */
@@ -1934,7 +1952,8 @@ static void report_pass(rt_t *rt, const run_ctl_t *ctl) {
             tdot_sample_t s;
             tdot_sample_init(&s);
             int rc = conn->read_point(conn, dev, pt, &s);
-            double read_ms = tdot_now_ms();
+            if (read_ms == 0)
+                read_ms = tdot_now_ms();
             beat(rt);
             if (rc == TDOT_READ_NO_DATA) {
                 /* Cannot be read on demand (a trap, a CAN frame): no heartbeat,

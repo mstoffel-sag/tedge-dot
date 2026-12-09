@@ -251,6 +251,8 @@ static void check_held_item_owns_its_address(void) {
 
 static int trap_reads = 0;
 static int held_drains = 0;
+/* How long each fake read takes, so two reads in one pass cross a millisecond. */
+static useconds_t read_delay_us = 0;
 
 static int fake_configure(tdot_connector_t *self, tdot_config_t *cfg, char *err,
                           size_t errlen) {
@@ -267,6 +269,8 @@ static int fake_connect(tdot_connector_t *self, tdot_device_t *dev, char *err,
 static int fake_read(tdot_connector_t *self, tdot_device_t *dev, tdot_point_t *pt,
                      tdot_sample_t *out) {
     (void)self, (void)dev;
+    if (read_delay_us)
+        usleep(read_delay_us);
     if (strcmp(pt->id, "trap") == 0) {
         trap_reads++;
         return TDOT_READ_NO_DATA;
@@ -417,6 +421,101 @@ static void check_policy_in_the_runtime(void) {
         printf("warn: could not clean %s\n", dir);
 }
 
+/* The heartbeat reads of a device's pushed points that come due together are
+ * one read pass: they share one read time (contract §5.4), as the poll pass of
+ * a module that reads one point per call does and as Rust's one read_points
+ * call does, so in grouped output they make one measurement, not one each. */
+static void check_heartbeat_pass_shares_one_time(void) {
+    char dir[] = "/tmp/tdot-report-hb-XXXXXX";
+    if (!mkdtemp(dir)) {
+        perror("mkdtemp");
+        failures++;
+        return;
+    }
+    char cfg_path[256], out_path[256];
+    snprintf(cfg_path, sizeof cfg_path, "%s/fake.toml", dir);
+    snprintf(out_path, sizeof out_path, "%s/out.jsonl", dir);
+    FILE *fp = fopen(cfg_path, "w");
+    /* Two pushed points nothing is pushed for (fake_subscribe, fake_drain):
+     * only their heartbeat reads publish them, both due at the same time. */
+    fputs("[connector]\nprotocol = \"fake\"\npoll_interval = \"100ms\"\n"
+          "report = { max_interval = \"1s\" }\n"
+          "[[device]]\nname = \"h\"\nprotocol_address = {}\n"
+          "  [[device.point]]\n  id = \"a\"\n  datatype = \"uint16\"\n  address = {}\n"
+          "  [[device.point]]\n  id = \"b\"\n  datatype = \"uint16\"\n  address = {}\n",
+          fp);
+    fclose(fp);
+
+    fflush(stdout);
+    pid_t child = fork();
+    if (child == 0) {
+        if (!freopen(out_path, "w", stdout))
+            _exit(3);
+        char err[256];
+        tdot_config_t *cfg = tdot_config_load(cfg_path, err, sizeof err);
+        if (!cfg)
+            _exit(4);
+        tdot_connector_t *conn = calloc(1, sizeof *conn);
+        conn->protocol = "fake";
+        conn->configure = fake_configure;
+        conn->connect_device = fake_connect;
+        conn->read_point = fake_read;
+        conn->write_point = fake_write;
+        conn->subscribe_device = fake_subscribe;
+        conn->drain_subscriptions = fake_drain;
+        conn->disconnect_device = fake_disconnect;
+        conn->destroy = fake_destroy;
+        read_delay_us = 3000;
+        tdot_run_opts_t opts = {.output = TDOT_OUTPUT_STDOUT, .duration_s = 2.6};
+        int rc = tdot_runtime_run(conn, cfg, &opts);
+        fflush(stdout);
+        _exit(rc != 0 ? 5 : 0);
+    }
+    int status = 0;
+    waitpid(child, &status, 0);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0, "the runtime run failed (exit %d)",
+          WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+
+    /* Each read time and which of a (1) and b (2) it holds. */
+    double times[16];
+    unsigned held[16];
+    size_t ntimes = 0;
+    fp = fopen(out_path, "r");
+    char line[4096];
+    while (fp && fgets(line, sizeof line, fp)) {
+        cJSON *sample = cJSON_Parse(line);
+        const cJSON *point = cJSON_GetObjectItem(sample, "point");
+        const cJSON *ts_ms = cJSON_GetObjectItem(sample, "ts_ms");
+        if (cJSON_IsString(point) && cJSON_IsNumber(ts_ms)) {
+            unsigned bit = strcmp(point->valuestring, "a") == 0   ? 1u
+                           : strcmp(point->valuestring, "b") == 0 ? 2u
+                                                                  : 0u;
+            size_t t = 0;
+            while (t < ntimes && times[t] != ts_ms->valuedouble)
+                t++;
+            if (t == ntimes && ntimes < sizeof times / sizeof times[0]) {
+                times[ntimes] = ts_ms->valuedouble;
+                held[ntimes++] = 0;
+            }
+            if (t < ntimes)
+                held[t] |= bit;
+        }
+        cJSON_Delete(sample);
+    }
+    if (fp)
+        fclose(fp);
+    CHECK(ntimes >= 1, "the heartbeat reads published nothing");
+    for (size_t t = 0; t < ntimes; t++)
+        CHECK(held[t] == 3u,
+              "a heartbeat pass at %.3f holds points 0x%x, not both: each read got its own time",
+              times[t], held[t]);
+
+    char cmd[300];
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
+    if (system(cmd) != 0)
+        printf("warn: could not clean %s\n", dir);
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) {
         fputs("usage: tedge-dot-report <vectors.json>\n", stderr);
@@ -434,6 +533,7 @@ int main(int argc, char **argv) {
     check_percent_grammar();
     check_held_item_owns_its_address();
     check_policy_in_the_runtime();
+    check_heartbeat_pass_shares_one_time();
     cJSON_Delete(doc);
     free(text);
     if (failures) {
