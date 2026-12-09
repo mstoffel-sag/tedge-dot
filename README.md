@@ -2,6 +2,12 @@
 
 [![CI](https://github.com/thin-edge/tedge-dot/actions/workflows/ci.yaml/badge.svg)](https://github.com/thin-edge/tedge-dot/actions/workflows/ci.yaml)
 
+**📖 Looking for the documentation? Start here:**
+
+**[Interactive documentation](https://thin-edge.github.io/tedge-dot/)**:
+[config workbench](https://thin-edge.github.io/tedge-dot/tools/workbench/) ·
+[package picker](https://thin-edge.github.io/tedge-dot/tools/package-picker/)
+
 OT protocol connectors for [thin-edge.io](https://thin-edge.io): one `tedge-dot`
 binary that moves data between industrial (OT) protocols and the thin-edge.io
 MQTT broker.
