@@ -14,8 +14,8 @@ ARG BASE_REGISTRY=public.ecr.aws/docker/library
 
 FROM ${BASE_REGISTRY}/python:3.11-slim
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends iproute2 can-utils kmod \
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends iproute2 can-utils kmod \
     && rm -rf /var/lib/apt/lists/*
 
 COPY connectors/canbus/sim/requirements.txt /tmp/requirements.txt

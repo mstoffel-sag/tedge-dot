@@ -10,8 +10,8 @@ ARG BASE_REGISTRY=public.ecr.aws/docker/library
 
 FROM ${BASE_REGISTRY}/python:3.11-slim-bookworm
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
         can-utils \
         iproute2 \
         kmod \

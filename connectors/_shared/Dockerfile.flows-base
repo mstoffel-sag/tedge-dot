@@ -1,0 +1,25 @@
+# Base of the e2e flows runner (Dockerfile.flows): Debian with thin-edge.io installed from the
+# `main` channel, because user-defined mappers need a build newer than the latest release.
+#
+# This is the only part of the flows runner that needs the network (apt, thin-edge.io's
+# package repository), so it is built apart from the flows and published to GHCR by
+# .github/workflows/flows-base.yaml, tagged with this file's git blob hash. `just flows-base`
+# pulls that tag, and builds this file locally only when the tag is missing (this file changed
+# in a pull request, or GHCR is unreachable). See issue #158.
+#
+# No build context: build it with `docker build -t <tag> - < Dockerfile.flows-base`.
+# CI overrides BASE_REGISTRY with the GHCR mirror of .github/mirror-images.txt.
+ARG BASE_REGISTRY=public.ecr.aws/docker/library
+FROM ${BASE_REGISTRY}/debian:bookworm-slim
+
+ARG TEDGE_CHANNEL=main
+
+# Retries for every apt fetch, including the ones install.sh makes: a transient mirror error
+# (`apt-get update` exit 100) used to fail whole e2e jobs.
+RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends curl ca-certificates netcat-openbsd \
+    && curl -fsSL --retry 5 --retry-all-errors https://thin-edge.io/install.sh -o /tmp/install.sh \
+    && sh /tmp/install.sh --channel ${TEDGE_CHANNEL} \
+    && rm -rf /tmp/install.sh /var/lib/apt/lists/* \
+    && tedge --version

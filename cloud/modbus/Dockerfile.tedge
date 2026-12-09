@@ -25,8 +25,8 @@ ARG IMPL=rust
 # Debian bookworm matches the demo image, so the binary links against the same libc/libmodbus.
 # Only the modbus module is compiled in — this is the modbus cloud harness.
 FROM ${BASE_REGISTRY}/debian:bookworm AS build-c
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
         build-essential cmake ninja-build pkg-config git ca-certificates python3 \
         libmodbus-dev libmosquitto-dev libcjson-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -46,8 +46,8 @@ FROM ${DEMO_IMAGE} AS connector-rust
 RUN mkdir -p /opt/debs/
 COPY dist/*.deb /opt/debs/
 RUN arch=$(dpkg --print-architecture) \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends --allow-downgrades \
+    && apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends --allow-downgrades \
         /opt/debs/tedge-dot-rs_*_linux_${arch}.deb \
     && rm -rf /opt/debs \
     && rm -rf /var/lib/apt/lists/*
@@ -58,8 +58,8 @@ RUN arch=$(dpkg --print-architecture) \
 # reproduces that layout by hand rather than building a package inside the image, which is
 # also what lets the Robot guard below tell the two apart by whether a package is installed.
 FROM ${DEMO_IMAGE} AS connector-c
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends libmodbus5 libmosquitto1 libcjson1 \
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends libmodbus5 libmosquitto1 libcjson1 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build-c /usr/local/bin/tedge-dot /usr/bin/tedge-dot
 COPY packaging/tedge-dot.service /lib/systemd/system/tedge-dot.service
@@ -86,8 +86,8 @@ FROM connector-${IMPL}
 # template; the OT child devices advertise its `parameter_update` command and the flows serve it
 # (see doc/rfc/0003-parameter-writes.md). Both packages depend on it, so the rust stage's .deb
 # install already pulled it in; the c stage installs no package, hence naming it here.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends jq curl tedge-parameter-plugin \
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends jq curl tedge-parameter-plugin \
     && rm -rf /var/lib/apt/lists/*
 
 # --- Connector configuration pointing at the simulator -------------------------------------

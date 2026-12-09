@@ -1,0 +1,86 @@
+# Publish the e2e flows runner's base image (connectors/_shared/Dockerfile.flows-base: Debian and
+# thin-edge.io from the `main` channel) to GHCR:
+#
+#   ghcr.io/<owner>/<repo>/flows-base:<blob>    blob = first 12 hex of `git hash-object` of the
+#                                               Dockerfile, the tag `just flows-base` pulls
+#   ghcr.io/<owner>/<repo>/flows-base:latest
+#
+# The e2e jobs used to run apt and thin-edge.io's installer in every job that started a stack
+# with flows, and one transient mirror error failed the job (issue #158). Now they pull this
+# image, and build it themselves only when the Dockerfile changed in the pull request.
+#
+# Weekly, so the e2e stacks keep following thin-edge.io's `main` channel; the same tag is
+# overwritten with the newer build. No layer cache across runs: the install step's text never
+# changes, so a cache hit would keep the old thin-edge.io build forever. A build that fails its
+# smoke test is never pushed, so CI keeps the last good copy. The push step reuses this job's
+# builder cache, so it publishes the image the smoke test ran.
+name: Flows base image
+
+on:
+  schedule:
+    - cron: "41 3 * * 1"
+  push:
+    branches: [main]
+    paths:
+      - "connectors/_shared/Dockerfile.flows-base"
+      - ".github/workflows/flows-base.yaml"
+  pull_request:
+    paths:
+      - "connectors/_shared/Dockerfile.flows-base"
+      - ".github/workflows/flows-base.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}/flows-base
+  BASE_REGISTRY: ghcr.io/thin-edge/tedge-dot/mirror
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # arm64 too: developers on Apple silicon pull it through `just flows-base`.
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      # Also on pull requests (read-only token): the base image comes from the GHCR mirror.
+      - uses: docker/login-action@v3
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag from the Dockerfile's blob hash
+        id: tag
+        run: echo "blob=$(git hash-object connectors/_shared/Dockerfile.flows-base | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      # Smoke test on this runner's platform before anything is pushed: tedge must start and
+      # know the `flows` subcommand the runner's mapper needs.
+      - name: Build (amd64) and smoke test
+        uses: docker/build-push-action@v6
+        with:
+          file: connectors/_shared/Dockerfile.flows-base
+          build-args: BASE_REGISTRY=${{ env.BASE_REGISTRY }}
+          platforms: linux/amd64
+          load: true
+          tags: flows-base:smoke
+      - run: docker run --rm flows-base:smoke sh -c 'tedge --version && tedge flows --help >/dev/null'
+      - name: Build (amd64 + arm64) and push
+        uses: docker/build-push-action@v6
+        with:
+          file: connectors/_shared/Dockerfile.flows-base
+          build-args: BASE_REGISTRY=${{ env.BASE_REGISTRY }}
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.tag.outputs.blob }}
+            ${{ env.IMAGE }}:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=tedge-dot e2e flows runner base (thin-edge.io main channel)

@@ -21,8 +21,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cp /src/impl/rust/target/release/tedge-dot /usr/local/bin/tedge-dot
 
 FROM ${BASE_REGISTRY}/debian:bookworm-slim
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends netcat-openbsd ca-certificates iproute2 kmod \
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends netcat-openbsd ca-certificates iproute2 kmod \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /usr/local/bin/tedge-dot /usr/bin/tedge-dot
 COPY connectors/canbus/connector.toml /etc/connector.toml

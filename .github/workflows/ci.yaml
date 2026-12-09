@@ -3,7 +3,15 @@ name: CI
 on:
   push:
     branches: [main]
+  # Prose-only changes (READMEs, the docs site, change notes) cannot change a build or test
+  # result; docs.yaml checks them. No check of this workflow is required for merging, so a
+  # skipped run does not block the pull request.
   pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "site/**"
+      - "changes/**"
+      - "LICENSE"
   workflow_dispatch:
 
 concurrency:
