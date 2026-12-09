@@ -20,12 +20,12 @@
   "dependencies": {
     "@astrojs/markdown-remark": "^7.3.10",
     "@astrojs/preact": "^6.1.6",
-    "@astrojs/starlight": "^0.43.1",
+    "@astrojs/starlight": "^0.43.2",
     "@fontsource-variable/inter": "^5.3.0",
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
-    "astro": "^7.4.13",
+    "astro": "^7.4.14",
     "github-slugger": "^2.0.0",
     "mdast-util-from-markdown": "^2.1.0",
     "mdast-util-gfm": "^3.1.0",
@@ -33,7 +33,7 @@
     "preact": "^10.29.8",
     "sharp": "^0.35.6",
     "smol-toml": "^1.6.1",
-    "starlight-links-validator": "^0.27.0",
+    "starlight-links-validator": "^0.27.1",
     "unist-util-visit": "^5.2.0",
     "yaml": "^2.9.1"
   },
