@@ -3,20 +3,16 @@
 # stack's broker. It lets the e2e suites exercise the whole device-side chain — command
 # bridging, parameter bridge, twin/registration — without any cloud connection.
 #
-# User-defined mappers need a thin-edge build newer than the demo image's release, so tedge is
-# installed from the `main` channel here. Build context is the repo root.
-# CI overrides BASE_REGISTRY with the GHCR mirror of .github/mirror-images.txt.
-ARG BASE_REGISTRY=public.ecr.aws/docker/library
-FROM ${BASE_REGISTRY}/debian:bookworm-slim
+# Build context is the repo root. The base (Debian + thin-edge.io from the `main` channel) is
+# Dockerfile.flows-base, prebuilt and published to GHCR; `just flows-base` makes it available
+# locally as FLOWS_BASE, so building this file touches no network. `just test-e2e`,
+# `just test-e2e-c` and `just e2e-up` call it; before a bare `docker compose up`, run
+# `just flows-base` once.
+ARG FLOWS_BASE=tedge-dot-flows-base:local
+FROM ${FLOWS_BASE}
 
-ARG TEDGE_CHANNEL=main
 # Protocol the command bridge targets (ot-command-forward fallback): modbus, opcua, ...
 ARG PROTOCOL=modbus
-
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates netcat-openbsd \
-    && curl -fsSL https://thin-edge.io/install.sh | sh -s -- --channel ${TEDGE_CHANNEL} \
-    && rm -rf /var/lib/apt/lists/*
 
 # The flows, deployed exactly as they would be into a mapper's flows directory.
 COPY flows/ot-measurement       /etc/tedge/mappers/ot/flows/ot-measurement

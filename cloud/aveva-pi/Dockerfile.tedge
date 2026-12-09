@@ -17,8 +17,8 @@ ARG IMPL=rust
 # Only the aveva-pi module is compiled in. libcurl and mbedTLS are fetched and linked
 # statically (impl/c/cmake/curl.cmake), so the runtime stage needs no curl/TLS library.
 FROM ${BASE_REGISTRY}/debian:bookworm AS build-c
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
         build-essential cmake ninja-build pkg-config git ca-certificates python3 perl file \
         libmosquitto-dev libcjson-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -36,8 +36,8 @@ FROM ${DEMO_IMAGE} AS connector-rust
 RUN mkdir -p /opt/debs/
 COPY dist/*.deb /opt/debs/
 RUN arch=$(dpkg --print-architecture) \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends --allow-downgrades \
+    && apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends --allow-downgrades \
         /opt/debs/tedge-dot-rs_*_linux_${arch}.deb \
     && rm -rf /opt/debs \
     && rm -rf /var/lib/apt/lists/*
@@ -46,8 +46,8 @@ RUN arch=$(dpkg --print-architecture) \
 # Reproduced by hand, as in cloud/modbus/Dockerfile.tedge (which also explains why: the Robot
 # guard tells the two apart by whether a package is installed).
 FROM ${DEMO_IMAGE} AS connector-c
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends libmosquitto1 libcjson1 \
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends libmosquitto1 libcjson1 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build-c /usr/local/bin/tedge-dot /usr/bin/tedge-dot
 COPY packaging/tedge-dot.service /lib/systemd/system/tedge-dot.service
@@ -70,8 +70,8 @@ FROM connector-${IMPL}
 # tedge-parameter-plugin owns the c8y_ParameterUpdate operation template (the rust stage's .deb
 # install already pulled it in as a dependency); jq + curl let the suite read the simulator's
 # control API from this container.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends jq curl tedge-parameter-plugin \
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends jq curl tedge-parameter-plugin \
     && rm -rf /var/lib/apt/lists/*
 
 # The one connector config of this harness, replacing the packaged defaults. The password is

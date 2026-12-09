@@ -3,8 +3,8 @@
 # CI overrides BASE_REGISTRY with the GHCR mirror of .github/mirror-images.txt.
 ARG BASE_REGISTRY=public.ecr.aws/docker/library
 FROM ${BASE_REGISTRY}/python:3.12-slim
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends openssl curl \
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends openssl curl \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY connectors/aveva-pi/sim/requirements.txt .
