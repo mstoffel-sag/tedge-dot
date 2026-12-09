@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.0.23](https://github.com/thin-edge/tedge-dot/compare/0.0.22...0.0.23) (2026-12-09)
+
+
+### Features
+
+* build OPC UA points from an address-space scan in the OT connectors plugin ([c8f6591](https://github.com/thin-edge/tedge-dot/commit/c8f6591c42d0d6b963ba1d87c6ad4319779ed577))
+* build OPC UA points from an address-space scan in the OT connectors plugin ([ac62aa3](https://github.com/thin-edge/tedge-dot/commit/ac62aa3823fc1b6073e9d346f2f9fb4a18dde460)), closes [#149](https://github.com/thin-edge/tedge-dot/issues/149)
+* keep one namespace file per device ([603f8f5](https://github.com/thin-edge/tedge-dot/commit/603f8f5dc7e1e47d2fc54153153583cde3c4390f))
+* mark registered OT devices with c8y_IsDevice, configurable per device ([7c11633](https://github.com/thin-edge/tedge-dot/commit/7c1163312aa646659e4fcb4806fb7d1d4622fd25))
+* pause the connector for a scan, Save and send, hide passwords on screen ([4a3a55c](https://github.com/thin-edge/tedge-dot/commit/4a3a55c5713194a2b0cc16c38583ca6a3614ad93))
+* **sdk:** per-device meta on the link status; device_marker override ([04e9607](https://github.com/thin-edge/tedge-dot/commit/04e9607874e0435afa360eef45595b87ae2bb30f))
+* **ui:** add, create and register connector files from the OT connectors tab ([#147](https://github.com/thin-edge/tedge-dot/issues/147)) ([5aef531](https://github.com/thin-edge/tedge-dot/commit/5aef5319062957a4ef41d5f866a2d0579fd667a2))
+* **ui:** reach Create from namespace from the editor, and preselect the scan's target ([fec667d](https://github.com/thin-edge/tedge-dot/commit/fec667dbf7a97f71a9223ae3da211dffb3351277))
+* **ui:** say when a device already has a namespace file before scanning it ([4885ff2](https://github.com/thin-edge/tedge-dot/commit/4885ff2c4ab31335efeb3248f158032f68e5bccc))
+* **ui:** show each namespace file's protocol, and match targets by protocol ([6c69876](https://github.com/thin-edge/tedge-dot/commit/6c6987639fb42a6d54cb53055ac9a1264a6feddd))
+* **ui:** show the protocol address first and offer OPC UA security dropdowns ([#148](https://github.com/thin-edge/tedge-dot/issues/148)) ([eb2777e](https://github.com/thin-edge/tedge-dot/commit/eb2777e892581d0df071e31bba5467d2cf9d12ec))
+
+
+### Bug Fixes
+
+* **flows:** mark registered OT devices with c8y_IsDevice ([cde1908](https://github.com/thin-edge/tedge-dot/commit/cde190883127428cc7d4a6c41fb21e691d335c36))
+* keep method points free of value settings, in the picker and the editor check ([65f6bd8](https://github.com/thin-edge/tedge-dot/commit/65f6bd88146c9677573b2cdad197372d4aaa17d7))
+* scan results reach the operation, found by the plugin, after a gateway test ([624ea7d](https://github.com/thin-edge/tedge-dot/commit/624ea7d0a5a2add6cfd902039208733726e093d8))
+* **sdk:** only a pushed reading pulls the reporting bound in (Rust) ([2138805](https://github.com/thin-edge/tedge-dot/commit/21388054884aa09e279695ac7abb6a9f9a4f9639)), closes [#88](https://github.com/thin-edge/tedge-dot/issues/88)
+* **ui:** bring back Save and send… for an editor opened without a gateway ([7ace577](https://github.com/thin-edge/tedge-dot/commit/7ace57773a1b715044427e72b97b069a21632aaf))
+* **ui:** label the checked points and the change of several points ([7f34a2a](https://github.com/thin-edge/tedge-dot/commit/7f34a2aaf2a29b4b6770958fd1c1550f37a62c32))
+* **ui:** name the preset gateway in the send dialog; Save is the secondary button ([74b6e96](https://github.com/thin-edge/tedge-dot/commit/74b6e9692d4f830d31a81270ce21930d570e9707))
+* **ui:** tidy proposed points and texts after a tenant test of Create from namespace ([c8e4cbe](https://github.com/thin-edge/tedge-dot/commit/c8e4cbe1c7d7e5b630c56a13e0c6d732e9ef9383))
+
+
+### Performance
+
+* **sdk:** skip the reporting pass until something is due (C and Rust) ([656619f](https://github.com/thin-edge/tedge-dot/commit/656619f1d091972fb03b08323880d0fb96803bb1))
+* **sdk:** skip the reporting pass until something is due (C) ([cb06d75](https://github.com/thin-edge/tedge-dot/commit/cb06d75b524f17754a93405fe33a04174121cd82)), closes [#88](https://github.com/thin-edge/tedge-dot/issues/88)
+* **sdk:** skip the reporting pass until something is due (Rust) ([31ee614](https://github.com/thin-edge/tedge-dot/commit/31ee61470af0b0ef00b73d782dde2e5fcf81391a)), closes [#88](https://github.com/thin-edge/tedge-dot/issues/88)
+
 ## [0.0.22](https://github.com/thin-edge/tedge-dot/compare/0.0.21...0.0.22) (2026-11-26)
 
 
