@@ -824,6 +824,11 @@ pub async fn run_until_reloadable(
                 // session behind them: ask the connector whether push delivery is still live.
                 let pushed = pushed_devices(&subscribed, &schedule);
                 for &(device_index, polled) in &pushed {
+                    // A device being read is left alone until its read returns (§5.6); it is
+                    // asked on a later tick.
+                    if reading.contains(&device_index) {
+                        continue;
+                    }
                     let device = config.devices[device_index].name.clone();
                     let result =
                         bounded(limits, "check_subscription", connector.check_subscription(&device))
@@ -858,7 +863,7 @@ pub async fn run_until_reloadable(
                 retain_pushed(&mut push_recovery, &config, &pushed);
                 // The reporting policy (§5.3): held and settled readings whose time has come, and
                 // the heartbeat reads of pushed points that have been quiet too long.
-                let (held, reads) = reporter.due(&subscribed);
+                let (held, reads) = reporter.due(&subscribed, &reading);
                 for mut s in held {
                     publisher.reading(&client, &mut s, &meta_index).await;
                 }
@@ -952,7 +957,8 @@ pub async fn run_until_reloadable(
                                     .entry(device.clone())
                                     .or_insert_with(ReconnectEntry::new);
                             }
-                            schedule = build_schedule(&config, &subscribed);
+                            schedule =
+                                rebuild_schedule(&schedule, &config, &subscribed, device_index);
                             reporter.invalidate();
                         }
                     }
@@ -1267,7 +1273,8 @@ pub async fn run_stdout_until(
                     }
                 }
                 retain_pushed(&mut push_recovery, &config, &pushed);
-                let (held, reads) = reporter.due(&subscribed);
+                // Every read here is made in this loop, so no device has one in flight.
+                let (held, reads) = reporter.due(&subscribed, &HashSet::new());
                 for mut s in held {
                     print_sample(&mut s, &mut seq_counters, &meta_index);
                 }
@@ -1345,7 +1352,8 @@ pub async fn run_stdout_until(
                                     .entry(device.clone())
                                     .or_insert_with(ReconnectEntry::new);
                             }
-                            schedule = build_schedule(&config, &subscribed);
+                            schedule =
+                                rebuild_schedule(&schedule, &config, &subscribed, device_index);
                             reporter.invalidate();
                         }
                     }
@@ -1473,16 +1481,23 @@ impl Reporter {
         self.next = Duration::ZERO;
     }
 
-    /// Held readings to publish now, and the heartbeat reads due, per device index.
-    fn due(&mut self, subscribed: &HashSet<(usize, String)>) -> (Vec<Sample>, HashMap<usize, Vec<PointRef>>) {
+    /// Held readings to publish now, and the heartbeat reads due, per device index. A device in
+    /// `busy` has a read in flight, and a device never has two (§5.6): its heartbeat reads stay
+    /// due until that read has returned.
+    fn due(
+        &mut self,
+        subscribed: &HashSet<(usize, String)>,
+        busy: &HashSet<usize>,
+    ) -> (Vec<Sample>, HashMap<usize, Vec<PointRef>>) {
         let now = self.now();
-        self.due_at(now, subscribed)
+        self.due_at(now, subscribed, busy)
     }
 
     fn due_at(
         &mut self,
         now: Duration,
         subscribed: &HashSet<(usize, String)>,
+        busy: &HashSet<usize>,
     ) -> (Vec<Sample>, HashMap<usize, Vec<PointRef>>) {
         let mut publish = Vec::new();
         let mut reads: HashMap<usize, Vec<PointRef>> = HashMap::new();
@@ -1494,7 +1509,10 @@ impl Reporter {
         for (key, state) in self.states.iter_mut() {
             let (device_index, point) = &self.points[key];
             let pushed = subscribed.contains(&(*device_index, point.id.clone()));
-            let due = state.due(now, pushed);
+            // A busy device's point is asked as a polled one: it releases what it holds but asks
+            // for no read, so its heartbeat stays due. `next_due` below, asked as pushed, keeps
+            // the bound at or before now, and the next pass asks again.
+            let due = state.due(now, pushed && !busy.contains(device_index));
             publish.extend(due.publish);
             if due.read {
                 reads.entry(*device_index).or_default().push(point.clone());
@@ -1509,7 +1527,9 @@ impl Reporter {
 
     /// The outcome of the heartbeat read of `points` on `device`: the samples to offer. A point
     /// the module had nothing for cannot be read on demand, so it gets no more heartbeats; a
-    /// failed read is reported as a bad sample for each point, as a failed poll would be.
+    /// failed read is reported as a bad sample for each point, as a failed poll would be. A read
+    /// that lost the link part-way keeps the points it read (§5.1, [`ConnectorError::LinkLost`])
+    /// and reports the rest as bad.
     fn heartbeat_result(
         &mut self,
         protocol: &'static str,
@@ -1535,28 +1555,23 @@ impl Reporter {
                 }
                 Vec::new()
             }
-            Err(e) => points
-                .iter()
-                .map(|point| Sample {
-                    ts: OffsetDateTime::now_utc(),
-                    device: device.to_string(),
-                    protocol,
-                    point: point.id.clone(),
-                    mode: point.mode,
-                    datatype: point.datatype,
-                    value: None,
-                    raw: Vec::new(),
-                    raw_group: 1,
-                    quality: Quality::Bad,
-                    unit: point.unit.clone(),
-                    addr: serde_json::json!({}),
-                    seq: None,
-                    error: Some(e.to_string()),
-                    source_value: None,
-                    source_ts: None,
-                    replayed: false,
-                })
-                .collect(),
+            Err(ConnectorError::LinkLost { mut samples, reason }) => {
+                for s in samples.iter_mut() {
+                    s.device = device.to_string();
+                }
+                let error = ConnectorError::Transport(reason).to_string();
+                let unread: Vec<Sample> = points
+                    .iter()
+                    .filter(|point| !samples.iter().any(|s| s.point == point.id))
+                    .map(|point| failed_sample(protocol, device, point, &error))
+                    .collect();
+                samples.extend(unread);
+                samples
+            }
+            Err(e) => {
+                let error = e.to_string();
+                points.iter().map(|point| failed_sample(protocol, device, point, &error)).collect()
+            }
         }
     }
 
@@ -1641,6 +1656,29 @@ fn split_link_lost(result: Result<Vec<Sample>, ConnectorError>) -> (Vec<Sample>,
     }
 }
 
+/// The bad sample of a point a heartbeat read could not read.
+fn failed_sample(protocol: &'static str, device: &str, point: &PointRef, error: &str) -> Sample {
+    Sample {
+        ts: OffsetDateTime::now_utc(),
+        device: device.to_string(),
+        protocol,
+        point: point.id.clone(),
+        mode: point.mode,
+        datatype: point.datatype,
+        value: None,
+        raw: Vec::new(),
+        raw_group: 1,
+        quality: Quality::Bad,
+        unit: point.unit.clone(),
+        addr: serde_json::json!({}),
+        seq: None,
+        error: Some(error.to_string()),
+        source_value: None,
+        source_ts: None,
+        replayed: false,
+    }
+}
+
 /// Build the polling schedule, skipping points that are delivered by subscription and points
 /// that are never read (write-only points and methods, §3.1).
 fn build_schedule(
@@ -1663,6 +1701,30 @@ fn build_schedule(
                 interval,
                 next_due: now,
             });
+        }
+    }
+    schedule
+}
+
+/// The polling schedule after device `device_index` reconnected and re-subscribed: its points
+/// are rebuilt and read now, together, while every other device's points keep their next poll.
+/// Rebuilding them all from now re-timed every device on each reconnect -- an extra read out of
+/// step with its interval, and a new grid from then on.
+fn rebuild_schedule(
+    old: &[ScheduleEntry],
+    config: &ConnectorConfig,
+    subscribed: &HashSet<(usize, String)>,
+    device_index: usize,
+) -> Vec<ScheduleEntry> {
+    let kept: HashMap<(usize, &str), Instant> = old
+        .iter()
+        .filter(|e| e.device_index != device_index)
+        .map(|e| ((e.device_index, e.point.id.as_str()), e.next_due))
+        .collect();
+    let mut schedule = build_schedule(config, subscribed);
+    for entry in &mut schedule {
+        if let Some(&due) = kept.get(&(entry.device_index, entry.point.id.as_str())) {
+            entry.next_due = due;
         }
     }
     schedule
@@ -4187,6 +4249,69 @@ protocol_address = {}
         assert_eq!(schedule[0].point.interval, Some(Duration::from_secs(2)));
     }
 
+    /// A reconnect re-subscribes one device: its points are read now, together, and every other
+    /// device keeps its next poll, so it is not re-timed by someone else's reconnect.
+    #[test]
+    fn a_reconnect_reschedules_only_its_own_device() {
+        let cfg: ConnectorConfig = toml::from_str(
+            r#"
+[connector]
+protocol = "opcua"
+poll_interval = "10s"
+
+[[device]]
+name = "a"
+protocol_address = {}
+
+  [[device.point]]
+  id = "x"
+  datatype = "float64"
+  address = {}
+
+  [[device.point]]
+  id = "pushed"
+  datatype = "float64"
+  address = {}
+
+[[device]]
+name = "b"
+protocol_address = {}
+
+  [[device.point]]
+  id = "y"
+  datatype = "float64"
+  address = {}
+
+  [[device.point]]
+  id = "z"
+  datatype = "float64"
+  address = {}
+"#,
+        )
+        .unwrap();
+        // Before: `a`'s second point is pushed; every polled point is due in 7 s.
+        let before: HashSet<(usize, String)> = [(0usize, "pushed".to_string())].into();
+        let mut old = build_schedule(&cfg, &before);
+        let later = Instant::now() + Duration::from_secs(7);
+        for entry in &mut old {
+            entry.next_due = later;
+        }
+        // `a` reconnects and its subscribe falls back to polling: both of its points are polled.
+        let rebuilt = rebuild_schedule(&old, &cfg, &HashSet::new(), 0);
+        let due = |device: usize, point: &str| {
+            rebuilt
+                .iter()
+                .find(|e| e.device_index == device && e.point.id == point)
+                .map(|e| e.next_due)
+                .unwrap()
+        };
+        assert_eq!(rebuilt.len(), 4);
+        assert_eq!(due(1, "y"), later, "b keeps its next poll");
+        assert_eq!(due(1, "z"), later, "b keeps its next poll");
+        assert!(due(0, "x") < later, "a is read now");
+        assert_eq!(due(0, "x"), due(0, "pushed"), "a's points are read together");
+    }
+
     /// One read time per `read_points` call (contract §5), and a source time wins over it.
     #[test]
     fn a_read_call_shares_one_time_unless_the_source_gives_one() {
@@ -4480,6 +4605,26 @@ protocol_address = {}
         assert!(failed.iter().all(|s| s.quality == Quality::Bad && s.error.is_some()));
         assert!(failed.into_iter().all(|s| !reporter.offer(s, &HashSet::new()).is_empty()));
 
+        // A read that lost the link after `temp` keeps `temp`'s good reading (§5.1) and reports
+        // only `trap`, which it never reached, as bad.
+        let mut temp = failed_sample("opcua", "", &points[0], "");
+        temp.quality = Quality::Good;
+        temp.error = None;
+        temp.value = Some(crate::model::Value::Number(21.5));
+        let lost = reporter.heartbeat_result(
+            "opcua",
+            "srv",
+            &points,
+            Err(ConnectorError::LinkLost { samples: vec![temp], reason: "connection reset".into() }),
+        );
+        assert_eq!(lost.len(), 2);
+        let by_point = |id: &str| lost.iter().find(|s| s.point == id).unwrap();
+        assert_eq!(by_point("temp").quality, Quality::Good);
+        assert_eq!(by_point("temp").value, Some(crate::model::Value::Number(21.5)));
+        assert_eq!(by_point("temp").device, "srv");
+        assert_eq!(by_point("trap").quality, Quality::Bad);
+        assert!(by_point("trap").error.as_deref().is_some_and(|e| e.contains("connection reset")));
+
         // `Unsupported` (or no sample for a point) means the point cannot be read on demand.
         assert!(reporter
             .heartbeat_result("opcua", "srv", &points[1..], Err(ConnectorError::Unsupported("push only".into())))
@@ -4649,7 +4794,7 @@ protocol_address = {}
                     seen.full_passes += 1;
                 }
                 let was: Vec<bool> = (0..POINTS).map(|i| replaying(&reporter, i)).collect();
-                let (held, reads) = reporter.due_at(now, &subscribed);
+                let (held, reads) = reporter.due_at(now, &subscribed, &HashSet::new());
                 seen.idle_ends += (0..POINTS).filter(|&i| was[i] && !replaying(&reporter, i)).count();
                 for s in held {
                     batch.push(format!("held {} {:?} {:?}", s.point, s.value, s.source_ts));
@@ -4722,17 +4867,36 @@ protocol_address = {}
             let mut reporter = reporter_for(&[3, 3, 3, 3]); // a heartbeat every 2 s
             let subscribed: HashSet<(usize, String)> = (0..POINTS).map(|i| (0, format!("p{i}"))).collect();
             let secs = Duration::from_secs;
-            let (_, reads) = reporter.due_at(secs(2), &subscribed);
+            let (_, reads) = reporter.due_at(secs(2), &subscribed, &HashSet::new());
             assert_eq!(reads.values().map(Vec::len).sum::<usize>(), POINTS, "every point is asked at 2 s");
             for i in 0..POINTS {
                 reporter.no_data("srv", &format!("p{i}")); // none of them can be read on demand
             }
-            let (_, reads) = reporter.due_at(secs(4), &subscribed);
+            let (_, reads) = reporter.due_at(secs(4), &subscribed, &HashSet::new());
             assert!(reads.is_empty(), "unreadable points are not asked again");
             assert_eq!(reporter.next, Duration::MAX, "nothing is due any more");
             reporter.reset_all_at(secs(10));
-            let (_, reads) = reporter.due_at(secs(12), &subscribed);
+            let (_, reads) = reporter.due_at(secs(12), &subscribed, &HashSet::new());
             assert_eq!(reads.values().map(Vec::len).sum::<usize>(), POINTS, "readable again, asked at 12 s");
+        }
+
+        /// A device with a read in flight gets no heartbeat read (one read per device, §5.6), and
+        /// the heartbeat is not lost: it is asked for on the first pass after the read returned.
+        #[test]
+        fn a_busy_device_keeps_its_heartbeat_for_later() {
+            let mut reporter = reporter_for(&[3, 3, 3, 3]); // a heartbeat every 2 s
+            let subscribed: HashSet<(usize, String)> = (0..POINTS).map(|i| (0, format!("p{i}"))).collect();
+            let secs = Duration::from_secs;
+            let busy: HashSet<usize> = [0].into();
+            let (_, reads) = reporter.due_at(secs(2), &subscribed, &busy);
+            assert!(reads.is_empty(), "device 0 is being read: no second read");
+            assert!(reporter.next <= secs(2), "the heartbeat stays due: {:?}", reporter.next);
+            let (_, reads) = reporter.due_at(secs(2) + Duration::from_millis(200), &subscribed, &HashSet::new());
+            assert_eq!(
+                reads.values().map(Vec::len).sum::<usize>(),
+                POINTS,
+                "once the read returned, every point is asked"
+            );
         }
 
         /// A polled point's heartbeat is its next poll, so its readings leave the bound alone; a
@@ -4743,7 +4907,7 @@ protocol_address = {}
             let p0 = reporter.points[&("srv".to_string(), "p0".to_string())].1.clone();
             let secs = Duration::from_secs;
             let polled: HashSet<(usize, String)> = HashSet::new();
-            reporter.due_at(secs(1), &polled);
+            reporter.due_at(secs(1), &polled, &HashSet::new());
             assert_eq!(reporter.next, Duration::MAX, "nothing pushed, nothing to read on demand");
             reporter.offer_at(reading(&p0, 1, false, None), secs(1), &polled);
             assert_eq!(reporter.next, Duration::MAX, "a polled reading leaves the bound alone");
