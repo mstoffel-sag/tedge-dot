@@ -2000,14 +2000,19 @@ typedef struct {
 
 /* Publish one polled reading -- read_point's or read_points' result for `pt`,
  * returning `rc` -- and count it into the pass. */
-static void take_reading(rt_t *rt, tdot_device_t *dev, tdot_point_t *pt,
-                         tdot_sample_t *s, int rc, double now, double read_ms,
-                         poll_pass_t *pass) {
-    /* On the interval's grid, so a pass handled a little late does not push
-     * every later poll back; a point a whole interval behind starts again. */
+/* Move a point read (or due) in the pass at `now` to its next poll: on the
+ * interval's grid, so a pass handled a little late does not push every later
+ * poll back; a point a whole interval behind starts again. */
+static void advance_due(tdot_point_t *pt, double now) {
     pt->next_due += pt->poll_interval_s;
     if (pt->next_due <= now)
         pt->next_due = now + pt->poll_interval_s;
+}
+
+static void take_reading(rt_t *rt, tdot_device_t *dev, tdot_point_t *pt,
+                         tdot_sample_t *s, int rc, double now, double read_ms,
+                         poll_pass_t *pass) {
+    advance_due(pt, now);
     /* Nothing new to publish (a CAN frame not received again): not a reading,
      * so it says nothing about the link either. */
     if (rc == TDOT_READ_NO_DATA)
@@ -2027,6 +2032,20 @@ static void take_reading(rt_t *rt, tdot_device_t *dev, tdot_point_t *pt,
  * delivered by the module's drain; polling it too would double-publish. */
 static bool poll_due(const tdot_point_t *pt, double now) {
     return !pt->subscribed && (pt->access & TDOT_ACCESS_READ) && now >= pt->next_due;
+}
+
+/* A pass the link went down in stops at the point that took it down: the due
+ * points it never reached move on as if read, as the Rust runtime moves every
+ * due point when it starts the read. Otherwise they stay due while the points
+ * read before them wait an interval, and after the reconnect the device's
+ * points are read in separate passes -- and published in separate grouped
+ * measurements (§5.5) -- for good. */
+static void skip_unread(tdot_device_t *dev, size_t n, double now) {
+    for (size_t k = 0; k < n; k++) {
+        tdot_point_t *pt = &dev->points[dev->polled ? dev->polled[k] : k];
+        if (poll_due(pt, now))
+            advance_due(pt, now);
+    }
 }
 
 /* Poll a device's due points through read_points(), TDOT_READ_POINTS_MAX at a
@@ -2304,7 +2323,8 @@ static bool submit_due(rt_t *rt, size_t index, double now) {
     return true;
 }
 
-static void finish_pass(rt_t *rt, tdot_device_t *dev, const poll_pass_t *pass, size_t n);
+static void finish_pass(rt_t *rt, tdot_device_t *dev, const poll_pass_t *pass, size_t n,
+                        double now);
 
 /* Publish a finished read as the loop publishes its own, and free the device. */
 static void finish_job(rt_t *rt, job_t *j) {
@@ -2313,7 +2333,7 @@ static void finish_job(rt_t *rt, job_t *j) {
     for (size_t k = 0; k < j->got && !pass.transport_down; k++)
         take_reading(rt, dev, j->pts[k], &j->out[k], j->rc[k], j->now, j->read_ms[k], &pass);
     size_t n = dev->polled ? dev->npolled : dev->npoints;
-    finish_pass(rt, dev, &pass, n);
+    finish_pass(rt, dev, &pass, n, j->now);
     double due = 0;
     for (size_t k = 0; k < n; k++) {
         const tdot_point_t *pt = &dev->points[dev->polled ? dev->polled[k] : k];
@@ -2413,11 +2433,14 @@ static bool is_busy(const rt_t *rt, size_t index) { return rt->busy && rt->busy[
 
 /* After a device's poll pass: close the measurements, judge the points, and
  * set the link from what the pass saw. */
-static void finish_pass(rt_t *rt, tdot_device_t *dev, const poll_pass_t *pass, size_t n) {
+static void finish_pass(rt_t *rt, tdot_device_t *dev, const poll_pass_t *pass, size_t n,
+                        double now) {
     end_of_pass(rt);
     if (pass->polled > 0)
         judge_pass(dev, dev->polled, n, !pass->transport_down && pass->bad < pass->polled);
     if (pass->transport_down) {
+        /* Before mark_transport_down puts the pushed points back on the poll. */
+        skip_unread(dev, n, now);
         mark_transport_down(rt, dev);
         return;
     }
@@ -2571,7 +2594,7 @@ static int run_connector(tdot_connector_t *conn, tdot_config_t *cfg,
                     take_reading(&rt, dev, pt, &s, rc, now, read_ms, &pass);
                 }
             }
-            finish_pass(&rt, dev, &pass, n);
+            finish_pass(&rt, dev, &pass, n, now);
             if (pass.transport_down)
                 continue;
 
