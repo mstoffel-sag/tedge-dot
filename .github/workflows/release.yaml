@@ -62,10 +62,14 @@ env:
   C_ARCHS: "amd64 arm64 armhf"
   GLIBC_MIN: "2.17"
 
+# Every job runs on ubuntu-24.04, not ubuntu-latest. ubuntu-latest moved to ubuntu-26.04, and
+# the 0.1.0 C build got a 26.04 host with no Ubuntu archive in its apt sources, so the package
+# smoke could not install libmodbus5/libmosquitto1/libcjson1. CI on 26.04 is fine, but a
+# release should run on the image releases are proven on; move it to 26.04 deliberately.
 jobs:
   version:
     name: Resolve version
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Every later job keys off these outputs, never off github.event_name/ref: in a called
     # workflow those describe the CALLER's event (a push to main), not the release.
     outputs:
@@ -192,7 +196,7 @@ jobs:
   c:
     name: Build tedge-dot-c (C)
     needs: version
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -326,7 +330,7 @@ jobs:
   ui:
     name: Build the Device Management plugin
     needs: version
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -366,7 +370,7 @@ jobs:
     # A production release + Cloudsmith push needs an explicit tag (release-please's, or one
     # typed into "Run workflow"); a manual run merely started FROM a tag stays a snapshot.
     if: needs.version.outputs.release == 'true' || inputs.publish_snapshot
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
