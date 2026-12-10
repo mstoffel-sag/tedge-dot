@@ -246,6 +246,12 @@ The C build is held to the same coverage as the Rust one:
 Liveness is covered by `operation_timeout` and `stall_timeout` — see
 [Liveness](#liveness) above for how they differ from the Rust runtime's.
 
+The `config-vectors` CTest case runs the shared loader vectors
+([`doc/contract/test-vectors/config`](../../doc/contract/test-vectors/config/)), which the Rust
+loader runs too: a configuration either loads in both builds or is refused with the same
+message. `descriptor-order` checks the capability descriptor is published key-sorted, as the
+Rust build prints it.
+
 Debugging: `TDOT_OPCUA_DEBUG=1` keeps open62541's client handshake log on stdout.
 
 The `cli-cleanup` and `management-cleanup` CTest cases cover resource cleanup on CLI

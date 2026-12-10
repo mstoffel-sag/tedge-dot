@@ -264,6 +264,31 @@ static tdot_config_t *load_text(const char *body, char *err, size_t errlen) {
     return cfg;
 }
 
+/* load_text with a point library `lib.toml` next to the config. */
+static tdot_config_t *load_text_lib(const char *lib, const char *body, char *err,
+                                    size_t errlen) {
+    char tmpl[] = "/tmp/tdot-map-XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    if (!dir) {
+        perror("mkdtemp");
+        exit(2);
+    }
+    char path[256], lib_path[256];
+    snprintf(lib_path, sizeof lib_path, "%s/lib.toml", dir);
+    FILE *fp = fopen(lib_path, "w");
+    fputs(lib, fp);
+    fclose(fp);
+    snprintf(path, sizeof path, "%s/modbus.toml", dir);
+    fp = fopen(path, "w");
+    fputs(body, fp);
+    fclose(fp);
+    tdot_config_t *cfg = tdot_config_load(path, err, errlen);
+    unlink(path);
+    unlink(lib_path);
+    rmdir(dir);
+    return cfg;
+}
+
 #define HEADER                                                                 \
     "[connector]\nprotocol = \"modbus\"\n\n[[device]]\nname = \"d\"\n"        \
     "protocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\n"
@@ -384,14 +409,18 @@ static void check_loader(void) {
     CHECK(!cfg && strstr(err, "point 'p': map must be a table"), "not a table: %s", err);
     tdot_config_free(cfg);
 
-    /* a later definition replaces the map whole; `{}` removes it */
-    cfg = load_text(HEADER "  [[device.point]]\n  id = \"p\"\n  datatype = \"uint16\"\n"
-                           "  address = {}\n  map = { cases = [{ eq = 0, to = \"off\" }] }\n"
-                           "  [[device.point]]\n  id = \"p\"\n  map = { as = \"bool\" }\n"
-                           "  [[device.point]]\n  id = \"q\"\n  datatype = \"uint16\"\n"
-                           "  address = {}\n  map = { as = \"string\" }\n"
-                           "  [[device.point]]\n  id = \"q\"\n  map = {}\n",
-                    err, sizeof err);
+    /* a later definition replaces the map whole; `{}` removes it. The later
+     * definition is the device's own over a library's: one source may not
+     * name an id twice (§3.3). */
+    cfg = load_text_lib("[library]\nprotocol = \"modbus\"\n"
+                        "[[point]]\nid = \"p\"\ndatatype = \"uint16\"\n"
+                        "address = {}\nmap = { cases = [{ eq = 0, to = \"off\" }] }\n"
+                        "[[point]]\nid = \"q\"\ndatatype = \"uint16\"\n"
+                        "address = {}\nmap = { as = \"string\" }\n",
+                        HEADER "  points_from = [\"./lib.toml\"]\n"
+                        "  [[device.point]]\n  id = \"p\"\n  map = { as = \"bool\" }\n"
+                        "  [[device.point]]\n  id = \"q\"\n  map = {}\n",
+                        err, sizeof err);
     CHECK(cfg != NULL, "replacement config: %s", err);
     if (!cfg)
         return;

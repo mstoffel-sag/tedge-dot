@@ -1017,6 +1017,41 @@ static char *augmented_capabilities(const char *json, const tdot_config_t *cfg) 
     return out;
 }
 
+/* Order every object's members by key, recursively (bytewise, as a Rust
+ * BTreeMap orders String keys). The Rust runtime prints the descriptor from
+ * a serde_json::Value, whose objects are sorted maps, so this makes the two
+ * builds publish the same bytes -- which matters to a consumer that compares
+ * or hashes the retained message. Arrays keep their order. */
+static int key_cmp(const void *a, const void *b) {
+    const cJSON *x = *(const cJSON *const *)a, *y = *(const cJSON *const *)b;
+    return strcmp(x->string, y->string);
+}
+
+static void sort_keys(cJSON *node) {
+    if (!node)
+        return;
+    for (cJSON *c = node->child; c; c = c->next)
+        sort_keys(c);
+    if (!cJSON_IsObject(node) || !node->child)
+        return;
+    size_t n = 0;
+    for (cJSON *c = node->child; c; c = c->next)
+        n++;
+    cJSON **items = malloc(n * sizeof *items);
+    if (!items)
+        return; /* unsorted is still valid JSON */
+    n = 0;
+    for (cJSON *c = node->child; c; c = c->next)
+        items[n++] = c;
+    qsort(items, n, sizeof *items, key_cmp);
+    for (size_t i = 0; i < n; i++) {
+        items[i]->prev = i ? items[i - 1] : items[n - 1]; /* cJSON: head->prev is the tail */
+        items[i]->next = i + 1 < n ? items[i + 1] : NULL;
+    }
+    node->child = items[0];
+    free(items);
+}
+
 /* Publish the retained capability descriptor (contract §7).
  *
  * Called at startup AND after a management command: its `point_labels` come
@@ -1036,6 +1071,7 @@ static void publish_capabilities(rt_t *rt) {
     tdot_budgets_t *b = tdot_budgets_new(rt->cfg, conn_endpoint, rt->conn);
     if (doc && b) {
         cJSON_AddItemToObject(doc, "endpoints", tdot_budgets_describe(b));
+        sort_keys(doc);
         char *with = cJSON_PrintUnformatted(doc);
         if (with) {
             free(caps);

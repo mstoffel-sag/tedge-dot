@@ -811,6 +811,52 @@ static int check_shape(toml_table_t *tbl, const char *key, shape_t shape,
     return -1;
 }
 
+/* The types of the document's top-level settings (§3.3), checked as the Rust
+ * loader checks them (library.rs `check_settings`), with the same messages.
+ * Everything here used to fall back to its default when mistyped. */
+static int check_settings(toml_table_t *root, toml_table_t *conn, char *err, size_t errlen) {
+    char why[256];
+    if (check_shape(conn, "protocol", SHAPE_STRING, "", why, sizeof why) ||
+        check_shape(conn, "service_name", SHAPE_STRING, "", why, sizeof why) ||
+        check_shape(conn, "log_level", SHAPE_STRING, "", why, sizeof why) ||
+        check_shape(conn, "operation_timeout", SHAPE_STRING, "", why, sizeof why) ||
+        check_shape(conn, "stall_timeout", SHAPE_STRING, "", why, sizeof why)) {
+        snprintf(err, errlen, "[connector] %s", why);
+        return -1;
+    }
+    /* The bound on every call (§8.1): zero would bound nothing, and the
+     * stall timeout derived from it would be shorter than the calls. A string
+     * that is no duration still only warns (tdot_config_load), as it always
+     * has in both runtimes: a typo must not take a gateway's connectors
+     * offline. */
+    toml_datum_t d = toml_string_in(conn, "operation_timeout");
+    if (d.ok) {
+        bool zero = tdot_duration_parse(d.u.s) == 0;
+        if (zero)
+            snprintf(err, errlen,
+                     "[connector] operation_timeout must be greater than zero (got '%s')",
+                     d.u.s);
+        free(d.u.s);
+        if (zero)
+            return -1;
+    }
+    toml_table_t *mqtt = toml_table_in(root, "mqtt");
+    if (mqtt) {
+        if (check_shape(mqtt, "host", SHAPE_STRING, "", why, sizeof why)) {
+            snprintf(err, errlen, "[mqtt] %s", why);
+            return -1;
+        }
+        if (key_present(mqtt, "port")) {
+            d = toml_int_in(mqtt, "port");
+            if (!d.ok || d.u.i < 1 || d.u.i > 65535) {
+                snprintf(err, errlen, "[mqtt] port must be an integer between 1 and 65535");
+                return -1;
+            }
+        }
+    }
+    return 0;
+}
+
 #define REPORT_DURATION_EXPECTED                                                         \
     "a duration such as \"500ms\", \"2s\" or \"5m\" (\"0\" switches it off)"
 
@@ -1310,7 +1356,32 @@ static int validate_method_point(const tdot_device_t *dev, const tdot_point_t *p
 
 /* Checks that only make sense once every definition of a point has been
  * applied. */
-static int validate_point(const tdot_point_t *point, char *err, size_t errlen) {
+/* Contract §3.3: a typed point declares its datatype, unless its connector
+ * implies one from the address. These are the cases the Rust modules accept
+ * in their configure(): a Modbus coil or discrete input is a bool, and a
+ * PROFIBUS bit field (address.bit_offset) is read as a bool, or a number when
+ * bit_count is above 1, by the module. The Modbus case is resolved to bool
+ * here, which is the datatype the Rust module samples it with. */
+static bool datatype_implied(const char *protocol, tdot_point_t *point) {
+    if (!protocol || !point->address)
+        return false;
+    if (strcmp(protocol, "modbus") == 0) {
+        toml_datum_t table = toml_string_in(point->address, "table");
+        bool bit = table.ok && (strcmp(table.u.s, "coil") == 0 ||
+                                strcmp(table.u.s, "discrete_input") == 0);
+        if (table.ok)
+            free(table.u.s);
+        if (bit)
+            point->datatype = TDOT_DT_BOOL;
+        return bit;
+    }
+    if (strcmp(protocol, "profibus") == 0)
+        return key_present(point->address, "bit_offset");
+    return false;
+}
+
+static int validate_point(const char *protocol, tdot_point_t *point, char *err,
+                          size_t errlen) {
     if (!point->id) {
         snprintf(err, errlen, "point missing required field: id");
         return -1;
@@ -1322,7 +1393,7 @@ static int validate_point(const tdot_point_t *point, char *err, size_t errlen) {
         return 0;
     /* A method point has no value, so no datatype (validate_method_point). */
     if (point->access != TDOT_ACCESS_CALL && point->mode == TDOT_MODE_TYPED &&
-        point->datatype == TDOT_DT_NONE) {
+        point->datatype == TDOT_DT_NONE && !datatype_implied(protocol, point)) {
         snprintf(err, errlen, "point %s: typed point requires a datatype", point->id);
         return -1;
     }
@@ -1397,15 +1468,10 @@ static int library_search_path(toml_table_t *connector, const char *base_dir,
     search_path_t sp = {0};
     toml_array_t *configured =
         connector ? toml_array_in(connector, "point_library_path") : NULL;
-    if (connector && !configured) {
-        /* Present but not an array. */
-        toml_datum_t bad = toml_string_in(connector, "point_library_path");
-        if (bad.ok) {
-            free(bad.u.s);
-            snprintf(err, errlen,
-                     "[connector] point_library_path must be an array of directories");
-            return -1;
-        }
+    if (connector && !configured && key_present(connector, "point_library_path")) {
+        /* Present but not an array: a string, a number, a table. */
+        snprintf(err, errlen, "[connector] point_library_path must be an array of directories");
+        return -1;
     }
     if (configured) {
         int n = toml_array_nelem(configured);
@@ -1928,17 +1994,13 @@ static int resolve_device_points_in(tdot_config_t *cfg, tdot_device_t *dev, idx_
     }
 
     toml_array_t *refs = toml_array_in(dt, "points_from");
-    if (!refs) {
-        /* A non-array points_from is a mistake worth naming rather than
-         * silently ignoring. */
-        toml_datum_t bad = toml_string_in(dt, "points_from");
-        if (bad.ok) {
-            free(bad.u.s);
-            snprintf(err, errlen,
-                     "device %s: points_from must be an array of point-library names or paths",
-                     dev->name);
-            return -1;
-        }
+    if (!refs && key_present(dt, "points_from")) {
+        /* A non-array points_from (a string, a number, a table) is a mistake
+         * worth naming rather than silently ignoring. */
+        snprintf(err, errlen,
+                 "device '%s': points_from must be an array of point-library names or paths",
+                 dev->name);
+        return -1;
     }
     int nrefs = refs ? toml_array_nelem(refs) : 0;
     if (nrefs > 0) {
@@ -1948,11 +2010,11 @@ static int resolve_device_points_in(tdot_config_t *cfg, tdot_device_t *dev, idx_
         dev->points_from = calloc((size_t)nrefs, sizeof *dev->points_from);
         for (int i = 0; i < nrefs; i++) {
             toml_datum_t ref = toml_string_at(refs, i);
-            if (!ref.ok || !*ref.u.s) {
+            if (!ref.ok || blank(ref.u.s)) {
                 if (ref.ok)
                     free(ref.u.s);
                 snprintf(err, errlen,
-                         "device %s: points_from entries must be non-empty strings "
+                         "device '%s': points_from entries must be non-empty strings "
                          "(point-library names or paths)",
                          dev->name);
                 search_path_free(&sp);
@@ -2005,6 +2067,37 @@ static int resolve_device_points_in(tdot_config_t *cfg, tdot_device_t *dev, idx_
         return -1;
     }
     int ninline = inline_points ? toml_array_nelem(inline_points) : 0;
+    /* §3.3: an id appears once within one source. A library is checked as it
+     * is read (library_points); the device's own list here, as the Rust loader
+     * checks it (library.rs `check_unique_ids`). Merging the repeat would let
+     * the second silently override the first. */
+    if (ninline > 1) {
+        char **ids = calloc((size_t)ninline, sizeof *ids);
+        idx_t seen = {0};
+        const char *dup = NULL;
+        bool oom = !ids;
+        for (int j = 0; ids && j < ninline && !dup && !oom; j++) {
+            toml_table_t *pt = toml_table_at(inline_points, j);
+            toml_datum_t id = pt ? toml_string_in(pt, "id") : (toml_datum_t){.ok = 0};
+            if (!id.ok)
+                continue; /* a missing id is validate_point's to report */
+            ids[j] = id.u.s;
+            if (idx_find(&seen, ids_key, ids, id.u.s) != SIZE_MAX)
+                dup = id.u.s;
+            else if (idx_add(&seen, ids_key, ids, (size_t)j) != 0)
+                oom = true;
+        }
+        if (dup)
+            snprintf(err, errlen, "device '%s' declares point '%s' twice", dev->name, dup);
+        else if (oom)
+            snprintf(err, errlen, "out of memory");
+        idx_free(&seen);
+        for (int j = 0; ids && j < ninline; j++)
+            free(ids[j]);
+        free(ids);
+        if (dup || oom)
+            return -1;
+    }
     for (int j = 0; j < ninline; j++) {
         toml_table_t *pt = toml_table_at(inline_points, j);
         if (pt && merge_point(dev, ix, pt, NULL, device_mode, err, errlen) != 0)
@@ -2012,7 +2105,7 @@ static int resolve_device_points_in(tdot_config_t *cfg, tdot_device_t *dev, idx_
     }
 
     for (size_t j = 0; j < dev->npoints; j++)
-        if (validate_point(&dev->points[j], err, errlen) != 0)
+        if (validate_point(cfg->protocol, &dev->points[j], err, errlen) != 0)
             return -1;
     for (size_t j = 0; j < dev->npoints; j++)
         if (dev->points[j].enabled && dev->points[j].access == TDOT_ACCESS_CALL &&
@@ -2233,6 +2326,13 @@ tdot_config_t *tdot_config_load(const char *path, char *err, size_t errlen) {
         snprintf(err, errlen, "%s: missing [connector] section", path);
         goto fail;
     }
+    /* A setting of the wrong type is refused rather than replaced by its
+     * default (§3.3), as the Rust loader refuses it: `log_level = 3` must not
+     * quietly log at info. */
+    if (check_settings(root, conn, why, sizeof why) != 0) {
+        snprintf(err, errlen, "%s: %s", path, why);
+        goto fail;
+    }
     toml_datum_t d = toml_string_in(conn, "protocol");
     if (!d.ok) {
         snprintf(err, errlen, "%s: [connector] missing protocol", path);
@@ -2316,20 +2416,20 @@ tdot_config_t *tdot_config_load(const char *path, char *err, size_t errlen) {
     }
     cfg->grouping_table = grouping_to_json(conn);
 
-    /* Liveness bounds (contract §8.1). Both are optional; an unparseable value
-     * falls back to the default with a warning rather than failing the load,
-     * matching the Rust runtime. */
+    /* Liveness bounds (contract §8.1). Both are optional; check_settings has
+     * refused a non-string and an operation_timeout of 0. A string that does
+     * not parse falls back to the default with a warning rather than failing
+     * the load, matching the Rust runtime. */
     cfg->operation_timeout_s = 30.0;
     d = toml_string_in(conn, "operation_timeout");
     if (d.ok) {
         double v = tdot_duration_parse(d.u.s);
-        if (v < 0 || v == 0) {
+        if (v < 0)
             fprintf(stderr,
                     "warn  invalid connector.operation_timeout '%s'; using 30s\n",
                     d.u.s);
-        } else {
+        else
             cfg->operation_timeout_s = v;
-        }
         free(d.u.s);
     }
 
@@ -2337,13 +2437,12 @@ tdot_config_t *tdot_config_load(const char *path, char *err, size_t errlen) {
     d = toml_string_in(conn, "stall_timeout");
     if (d.ok) {
         double v = tdot_duration_parse(d.u.s);
-        if (v < 0) {
+        if (v < 0)
             fprintf(stderr,
                     "warn  invalid connector.stall_timeout '%s'; using 120s\n",
                     d.u.s);
-        } else {
+        else
             cfg->stall_timeout_s = v;
-        }
         free(d.u.s);
     }
     if (cfg->stall_timeout_s > 0) {
@@ -2667,7 +2766,8 @@ cJSON *tdot_config_outputs(const tdot_config_t *cfg) {
         merge_grouping_json(&grouping, dev->grouping_table);
         if (!grouping)
             grouping = cJSON_CreateObject();
-        /* The default first, so the two builds print the same order. */
+        /* The default first. The published descriptor is key-sorted
+         * (runtime.c sort_keys), as the Rust build's is. */
         cJSON *ordered = cJSON_CreateObject();
         const cJSON *g = cJSON_GetObjectItemCaseSensitive(grouping, "by");
         cJSON_AddItemToObject(ordered, "by",
