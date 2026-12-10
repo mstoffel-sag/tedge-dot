@@ -368,6 +368,11 @@ add_executable(tedge-dot-poll-phase tests/poll_phase.c)
 target_link_libraries(tedge-dot-poll-phase PRIVATE tedge_dot_sdk)
 add_test(NAME poll-phase COMMAND tedge-dot-poll-phase)
 
+# The link model on a lost connection (contract §8.1), as the Rust runtime has it.
+add_executable(tedge-dot-link-model tests/link_model.c)
+target_link_libraries(tedge-dot-link-model PRIVATE tedge_dot_sdk)
+add_test(NAME link-model COMMAND tedge-dot-link-model)
+
 # The reporting pass skips a device until its next due time: skipping must be invisible
 # (a random script run with and without the bound publishes the same readings).
 add_executable(tedge-dot-report-next-due tests/report_next_due.c)

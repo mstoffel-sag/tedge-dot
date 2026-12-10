@@ -62,6 +62,7 @@ are still inert. CI runs it.
 | Modbus, OPC UA, CAN bus, CANopen, SNMP | ✅ | ✅ | |
 | AVEVA PI Web API (`aveva-pi`) | ✅ | ✅ | Same configuration, capability descriptor, sample envelope (`addr`, canonical `raw`, `replayed` history), cursor file and dedup, paging, fallback, liveness and write bodies; both run the shared decode vectors ([`tests/aveva_pi_vectors.c`](tests/aveva_pi_vectors.c), `value.rs`) and the config scenarios of `tests/config.rs` ([`tests/aveva_pi_config.c`](tests/aveva_pi_config.c)). libcurl 8.23 on the in-tree mbedTLS. See "AVEVA PI" below for the differences. |
 | PROFIBUS-DP | ⚠️ source only | ✅ | The Rust package omits it: its serial dependency has a native libudev build script that does not cross-compile. The C package ships it. |
+| Link status on a lost connection | ✅ | ✅ | One model (contract §8): `degraded` on a transport failure (and on a pass of only bad samples, without a reconnect while push delivery is live), no polling until the reconnect, bad samples for the failed reads, `connected` only after a healthy read, a doubling backoff, and a dead subscription beside polled points re-subscribed without touching the link. [`link_model.c`](tests/link_model.c) and [`link_model.rs`](../rust/crates/ot-conformance/tests/link_model.rs) pin the same sequence. Two differences: C re-subscribes on the transport it has where Rust reconnects first, and C names no `reason` on a `degraded` status. |
 | Push delivery (`subscribe`) | ✅ | ✅ | OPC UA monitored items; SNMP notifications. See "Push delivery" below for the CAN bus and SNMP differences. |
 | Point libraries (`points_from`) | ✅ | ✅ | Same search path, protocol scoping and merge rules (contract §3.4). The mirrored loader tests are [`library.rs`](../rust/crates/sdk/src/library.rs) and [`tests/config.c`](tests/config.c); the Modbus e2e suite resolves half its points through a library in both builds. |
 | Value maps (`map`) | ✅ | ✅ | Same rules and messages (contract §4.3): [`sdk/src/map.c`](sdk/src/map.c) mirrors [`map.rs`](../rust/crates/sdk/src/map.rs), and both run the shared vectors in `doc/contract/test-vectors/map/` ([`tests/map.c`](tests/map.c)). Conformance check B13 runs against both builds. Both run the vectors' raw bypass: a `raw` write skips the map. `as = "string"` cannot produce text longer than the 255-byte value buffer, which only a number above about 1e255 needs, so that conversion fails in C. |
@@ -110,8 +111,10 @@ the device simply goes quiet behind a retained `connected` link. open62541 does
 not surface every way that can happen through `UA_Client_run_iterate`, which
 keeps returning `GOOD` when a subscription is deleted server-side or dies with
 the session. The connector therefore also watches the subscription's
-delete/status-change/inactivity callbacks and the session state, and treats any
-of them as a dead link so the ordinary reconnect-and-re-subscribe path runs.
+delete/status-change/inactivity callbacks and the session state, and reports any
+of them as a dead subscription: a push-only device takes the ordinary
+reconnect-and-re-subscribe path, and a device that also has polled points is
+polled throughout and re-subscribed, its polls judging the link (contract §8).
 
 **None of those checks is currently proven by a test**, and it is worth being
 precise about why. The OPC UA suite does cover push *recovery* end to end
@@ -414,8 +417,10 @@ cmake --build build
   on `te/device/<dev>/ot/<protocol>/sample/<point>`, and inbound
   `cmd/write/<id>` commands answered with retained
   `{"status":"successful"|"failed"}` results.
-- **Recovery**: killing the simulator flips the link to `disconnected` and
-  starts the 1s→60s exponential reconnect backoff.
+- **Recovery**: killing the simulator flips the link to `degraded` (then
+  `disconnected` once a reconnect attempt fails) and starts the 1s→60s
+  exponential reconnect backoff; `connected` returns with the first healthy read
+  (contract §8, the `link-model` test).
 - **Decode conformance**: all 73 golden vectors pass (every datatype,
   endianness/word-order combination, NaN/±Inf, out-of-JS-safe-range 64-bit →
   string, bitfields, round-trips).

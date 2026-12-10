@@ -297,9 +297,15 @@ fn next_backoff(current: Duration) -> Duration {
 
 /// One device pending transport recovery: entries are created when a whole poll batch fails,
 /// re-armed after every reconnect attempt, and removed only once reads succeed again.
+///
+/// While `pending` the device is not read (contract §8.1): its transport is what failed, so it
+/// waits for the reconnect. A reconnect that restores the transport clears it, and the next read
+/// decides: a healthy one removes the entry, a failing one sets `pending` again, and the device
+/// waits for the next attempt, a doubled backoff later.
 struct ReconnectEntry {
     delay: Duration,
     due: Instant,
+    pending: bool,
 }
 
 impl ReconnectEntry {
@@ -307,6 +313,7 @@ impl ReconnectEntry {
         ReconnectEntry {
             delay: RECONNECT_INITIAL,
             due: Instant::now() + RECONNECT_INITIAL,
+            pending: true,
         }
     }
 
@@ -314,6 +321,39 @@ impl ReconnectEntry {
         self.delay = next_backoff(self.delay);
         self.due = Instant::now() + self.delay;
     }
+}
+
+/// Note a read of `device` that failed: it goes on the reconnect schedule, or back to waiting
+/// for the attempt its entry already has.
+fn read_failed(reconnects: &mut HashMap<String, ReconnectEntry>, device: &str) {
+    reconnects
+        .entry(device.to_string())
+        .or_insert_with(ReconnectEntry::new)
+        .pending = true;
+}
+
+/// Whether `device` has points delivered by push: a live subscription, which shows its transport
+/// works whatever its polled points read.
+fn pushing(config: &ConnectorConfig, subscribed: &HashSet<(usize, String)>, device: &str) -> bool {
+    config
+        .devices
+        .iter()
+        .position(|d| d.name == device)
+        .is_some_and(|index| subscribed.iter().any(|(i, _)| *i == index))
+}
+
+/// The devices not to read this tick: those waiting for a reconnect (§8.1).
+fn awaiting_reconnect(
+    config: &ConnectorConfig,
+    reconnects: &HashMap<String, ReconnectEntry>,
+) -> HashSet<usize> {
+    config
+        .devices
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| reconnects.get(&d.name).is_some_and(|e| e.pending))
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// Try to re-establish one unhealthy device. Prefers the connector's per-device
@@ -729,17 +769,17 @@ pub async fn run_until_reloadable(
     let mut budgets = Budgets::new(&config, |d| connector.endpoint(&d.to_string()));
     let mut reading: HashSet<usize> = HashSet::new();
     let (read_tx, mut read_rx) =
-        tokio::sync::mpsc::channel::<(usize, Result<Vec<Sample>, ConnectorError>)>(64);
+        tokio::sync::mpsc::channel::<(usize, Vec<PointRef>, Result<Vec<Sample>, ConnectorError>)>(64);
     // Wait for every read in flight and publish its result: before a command or a reload, which
     // may write to a device or replace its connection, and before stopping.
     macro_rules! drain_reads {
         () => {
             while !reading.is_empty() {
-                let Some((device_index, result)) = read_rx.recv().await else { break };
+                let Some((device_index, points, result)) = read_rx.recv().await else { break };
                 reading.remove(&device_index);
                 let device = config.devices[device_index].name.clone();
                 on_poll_result(
-                    &device, result, &client, &config, &mut links, &mut publisher, &mut reporter,
+                    &device, &points, caps.protocol, result, &client, &config, &mut links, &mut publisher, &mut reporter,
                     &subscribed,
                     &mut point_health, &mut reconnects, &meta_index,
                 ).await;
@@ -760,11 +800,11 @@ pub async fn run_until_reloadable(
                 info!("shutdown requested");
                 break;
             }
-            Some((device_index, result)) = read_rx.recv() => {
+            Some((device_index, points, result)) = read_rx.recv() => {
                 reading.remove(&device_index);
                 let device = config.devices[device_index].name.clone();
                 on_poll_result(
-                    &device, result, &client, &config, &mut links, &mut publisher, &mut reporter,
+                    &device, &points, caps.protocol, result, &client, &config, &mut links, &mut publisher, &mut reporter,
                     &subscribed,
                     &mut point_health, &mut reconnects, &meta_index,
                 ).await;
@@ -804,7 +844,7 @@ pub async fn run_until_reloadable(
                             }
                             links.note_poll(&client, &device, false, reason, &config).await;
                             publisher.set_stale(&device, true);
-                            reconnects.entry(device).or_insert_with(ReconnectEntry::new);
+                            read_failed(&mut reconnects, &device);
                         }
                         PushAction::Recover { dead: true } => {
                             if !push_recovery.contains_key(&device) {
@@ -821,7 +861,11 @@ pub async fn run_until_reloadable(
                 retain_pushed(&mut push_recovery, &config, &pushed);
                 // The reporting policy (§5.3): held and settled readings whose time has come, and
                 // the heartbeat reads of pushed points that have been quiet too long.
-                let (held, reads) = reporter.due(&subscribed, &reading);
+                // Neither a device with a read in flight (§5.6) nor one waiting for its
+                // reconnect (§8.1) is read for a heartbeat.
+                let paused = awaiting_reconnect(&config, &reconnects);
+                let busy: HashSet<usize> = reading.union(&paused).copied().collect();
+                let (held, reads) = reporter.due(&subscribed, &busy);
                 for mut s in held {
                     publisher.reading(&client, &mut s, &meta_index).await;
                 }
@@ -849,7 +893,7 @@ pub async fn run_until_reloadable(
                         warn!(%device, "heartbeat read failed: {reason}");
                         links.note_poll(&client, &device, false, Some(reason), &config).await;
                         publisher.set_stale(&device, true);
-                        reconnects.entry(device.clone()).or_insert_with(ReconnectEntry::new);
+                        read_failed(&mut reconnects, &device);
                     } else if healthy {
                         links.note_poll(&client, &device, true, None, &config).await;
                         publisher.set_stale(&device, false);
@@ -864,8 +908,14 @@ pub async fn run_until_reloadable(
                 // Gather due points grouped by device. A device still being read keeps its
                 // points due, so they are read as soon as its read returns.
                 let mut due: HashMap<usize, Vec<PointRef>> = HashMap::new();
+                // A device waiting for its reconnect is not polled (§8.1): its points stay due,
+                // and are read once the transport is back.
+                let paused = awaiting_reconnect(&config, &reconnects);
                 for entry in schedule.iter_mut() {
-                    if entry.next_due <= now && !reading.contains(&entry.device_index) {
+                    if entry.next_due <= now
+                        && !reading.contains(&entry.device_index)
+                        && !paused.contains(&entry.device_index)
+                    {
                         due.entry(entry.device_index).or_default().push(entry.point.clone());
                         entry.next_due = next_due(entry.next_due, entry.interval, now);
                     }
@@ -891,13 +941,13 @@ pub async fn run_until_reloadable(
                             let inflight = budgets.acquire(device_index, reader.wanted(&points)).await;
                             let result = stamped(bounded(limits, "read", reader.read_points(&points, &inflight)).await);
                             drop(inflight);
-                            let _ = done.send((device_index, result)).await;
+                            let _ = done.send((device_index, points, result)).await;
                         });
                         continue;
                     }
                     let result = stamped(bounded(limits, "read", connector.read_points(&device, &points)).await);
                     on_poll_result(
-                        &device, result, &client, &config, &mut links, &mut publisher, &mut reporter,
+                        &device, &points, caps.protocol, result, &client, &config, &mut links, &mut publisher, &mut reporter,
                     &subscribed,
                         &mut point_health, &mut reconnects, &meta_index,
                     ).await;
@@ -910,8 +960,11 @@ pub async fn run_until_reloadable(
                 // fails (application-level outage) keeps backing off instead of storming.
                 let now = Instant::now();
                 // A device can be due in both maps; it is reconnected once.
+                // A reconnected device waits for its next read (it is no longer `pending`): only
+                // a read that fails again makes it due for another attempt.
                 let due: BTreeSet<String> = reconnects
                     .iter()
+                    .filter(|(_, entry)| entry.pending)
                     .chain(push_recovery.iter())
                     .filter(|(_, entry)| entry.due <= now)
                     // A device being read is reconnected once its read has returned.
@@ -927,6 +980,12 @@ pub async fn run_until_reloadable(
                     for pending in [&mut reconnects, &mut push_recovery] {
                         if let Some(entry) = pending.get_mut(&device) {
                             entry.re_arm();
+                        }
+                    }
+                    // The transport is back: the device is read again, and that read decides.
+                    if restored {
+                        if let Some(entry) = reconnects.get_mut(&device) {
+                            entry.pending = false;
                         }
                     }
                     // A push subscription dies with the transport it was created on. Without
@@ -1109,6 +1168,8 @@ pub async fn run_until_reloadable(
 #[allow(clippy::too_many_arguments)]
 async fn on_poll_result(
     device: &str,
+    points: &[PointRef],
+    protocol: &'static str,
     result: Result<Vec<Sample>, ConnectorError>,
     client: &Mqtt,
     config: &ConnectorConfig,
@@ -1121,7 +1182,7 @@ async fn on_poll_result(
     meta_index: &MetaIndex,
 ) {
     let device = device.to_string();
-    let (mut samples, failure) = split_link_lost(result);
+    let (mut samples, failure, read) = split_link_lost(result, protocol, &device, points);
     for s in samples.iter_mut() {
         // The runtime owns the device identity for polled reads:
         // connectors routinely leave `device` empty, and the sample
@@ -1129,7 +1190,8 @@ async fn on_poll_result(
         s.device = device.clone();
     }
     let polled = !samples.is_empty();
-    if polled {
+    // The points of a read that failed outright are not unreadable: the device is.
+    if polled && read {
         point_health.note(&device, &samples, true);
     }
     // A batch where every point failed means the device itself is
@@ -1150,10 +1212,14 @@ async fn on_poll_result(
             if polled {
                 links.note_poll(client, &device, healthy, reason, config).await;
                 publisher.set_stale(&device, !healthy);
+                // A whole batch of bad samples speaks against the transport (some modules
+                // report a dead one that way), unless push delivery is live on the device: that
+                // proves the transport works, and a reconnect would only tear it down (§8). Then
+                // the device is `degraded` (note_poll) and nothing more.
                 if healthy {
                     reconnects.remove(&device);
-                } else {
-                    reconnects.entry(device.clone()).or_insert_with(ReconnectEntry::new);
+                } else if !pushing(config, subscribed, &device) {
+                    read_failed(reconnects, &device);
                 }
             }
         }
@@ -1163,7 +1229,7 @@ async fn on_poll_result(
                 .note_poll(client, &device, false, Some(e.to_string()), config)
                 .await;
             publisher.set_stale(&device, true);
-            reconnects.entry(device.clone()).or_insert_with(ReconnectEntry::new);
+            read_failed(reconnects, &device);
         }
     }
 }
@@ -1221,16 +1287,22 @@ pub async fn run_stdout_until(
             _ = tick.tick() => {
                 let now = Instant::now();
                 let mut due: HashMap<usize, Vec<PointRef>> = HashMap::new();
+                // As in the MQTT runtime: not polled while waiting for a reconnect (§8.1).
+                let paused = awaiting_reconnect(&config, &reconnects);
                 for entry in schedule.iter_mut() {
-                    if entry.next_due <= now {
+                    if entry.next_due <= now && !paused.contains(&entry.device_index) {
                         due.entry(entry.device_index).or_default().push(entry.point.clone());
                         entry.next_due = next_due(entry.next_due, entry.interval, now);
                     }
                 }
                 for (device_index, points) in due {
                     let device = config.devices[device_index].name.clone();
-                    let (mut samples, failure) =
-                        split_link_lost(stamped(bounded(limits, "read", connector.read_points(&device, &points)).await));
+                    let (mut samples, failure, _) = split_link_lost(
+                        stamped(bounded(limits, "read", connector.read_points(&device, &points)).await),
+                        caps.protocol,
+                        &device,
+                        &points,
+                    );
                     for s in samples.iter_mut() {
                         s.device = device.clone();
                         for mut s in reporter.offer(map_sample(s.clone(), &meta_index), &subscribed) {
@@ -1247,18 +1319,17 @@ pub async fn run_stdout_until(
                             if !samples.is_empty() {
                                 let healthy =
                                     samples.iter().any(|s| s.quality != crate::model::Quality::Bad);
+                                // As in the MQTT runtime: no reconnect while push is live.
                                 if healthy {
                                     reconnects.remove(&device);
-                                } else {
-                                    reconnects
-                                        .entry(device.clone())
-                                        .or_insert_with(ReconnectEntry::new);
+                                } else if !pushing(&config, &subscribed, &device) {
+                                    read_failed(&mut reconnects, &device);
                                 }
                             }
                         }
                         Err(e) => {
                             warn!(%device, "read_points failed: {e}");
-                            reconnects.entry(device.clone()).or_insert_with(ReconnectEntry::new);
+                            read_failed(&mut reconnects, &device);
                         }
                     }
                 }
@@ -1278,14 +1349,16 @@ pub async fn run_stdout_until(
                             if !pending.contains_key(&device) {
                                 warn!(%device, "push delivery is down: {}", result.err().map(|e| e.to_string()).unwrap_or_default());
                             }
-                            pending.entry(device).or_insert_with(ReconnectEntry::new);
+                            pending.entry(device).or_insert_with(ReconnectEntry::new).pending = true;
                         }
                         PushAction::Unknown => {}
                     }
                 }
                 retain_pushed(&mut push_recovery, &config, &pushed);
-                // Every read here is made in this loop, so no device has one in flight.
-                let (held, reads) = reporter.due(&subscribed, &HashSet::new());
+                // Every read here is made in this loop, so no device has one in flight; one
+                // waiting for its reconnect is not read (§8.1).
+                let paused = awaiting_reconnect(&config, &reconnects);
+                let (held, reads) = reporter.due(&subscribed, &paused);
                 for mut s in held {
                     print_sample(&mut s, &mut seq_counters, &meta_index);
                 }
@@ -1295,7 +1368,7 @@ pub async fn run_stdout_until(
                     if let Err(e) = &result {
                         if !matches!(e, ConnectorError::Unsupported(_)) {
                             warn!(%device, "heartbeat read failed: {e}");
-                            reconnects.entry(device.clone()).or_insert_with(ReconnectEntry::new);
+                            read_failed(&mut reconnects, &device);
                         }
                     }
                     for s in reporter.heartbeat_result(caps.protocol, &device, &points, result) {
@@ -1307,6 +1380,7 @@ pub async fn run_stdout_until(
                 let now = Instant::now();
                 let due: BTreeSet<String> = reconnects
                     .iter()
+                    .filter(|(_, entry)| entry.pending)
                     .chain(push_recovery.iter())
                     .filter(|(_, entry)| entry.due <= now)
                     .map(|(device, _)| device.clone())
@@ -1338,6 +1412,9 @@ pub async fn run_stdout_until(
                     }
                     if restored {
                         reporter.reset_device(&device);
+                        if let Some(entry) = reconnects.get_mut(&device) {
+                            entry.pending = false;
+                        }
                     }
                     // As in the MQTT runtime: the subscription died with the old transport.
                     if restored && caps.subscribe {
@@ -1659,11 +1736,29 @@ fn stamped(mut result: Result<Vec<Sample>, ConnectorError>) -> Result<Vec<Sample
 /// [`ConnectorError::LinkLost`] has both: the points read before the link was lost are published
 /// like any others, and the call then fails like a transport error, so the link goes down now
 /// rather than being judged healthy on those points.
-fn split_link_lost(result: Result<Vec<Sample>, ConnectorError>) -> (Vec<Sample>, Result<(), ConnectorError>) {
+///
+/// A read that failed outright publishes each requested point bad (§5.1), as a heartbeat read
+/// does (`Reporter::heartbeat_result`) and the C runtime does; those samples are not the
+/// module's readings, so the third value, whether the module read anything, is false. After a
+/// [`ConnectorError::LinkLost`] the points not read were not looked at and publish nothing, as
+/// in C.
+fn split_link_lost(
+    result: Result<Vec<Sample>, ConnectorError>,
+    protocol: &'static str,
+    device: &str,
+    points: &[PointRef],
+) -> (Vec<Sample>, Result<(), ConnectorError>, bool) {
     match result {
-        Ok(samples) => (samples, Ok(())),
-        Err(ConnectorError::LinkLost { samples, reason }) => (samples, Err(ConnectorError::Transport(reason))),
-        Err(e) => (Vec::new(), Err(e)),
+        Ok(samples) => (samples, Ok(()), true),
+        Err(ConnectorError::LinkLost { samples, reason }) => {
+            (samples, Err(ConnectorError::Transport(reason)), true)
+        }
+        Err(e @ ConnectorError::Unsupported(_)) => (Vec::new(), Err(e), false),
+        Err(e) => {
+            let error = e.to_string();
+            let bad = points.iter().map(|point| failed_sample(protocol, device, point, &error)).collect();
+            (bad, Err(e), false)
+        }
     }
 }
 
@@ -4425,22 +4520,43 @@ protocol_address = {}
             source_ts: None,
             replayed: false,
         };
-        let (samples, failure) = split_link_lost(Err(ConnectorError::LinkLost {
-            samples: vec![good.clone()],
-            reason: "read failed: BadConnectionClosed".into(),
-        }));
+        let config: ConnectorConfig = toml::from_str(
+            "[connector]\nprotocol = \"opcua\"\n[[device]]\nname = \"plc\"\nprotocol_address = {}\n\
+             [[device.point]]\nid = \"p0\"\ndatatype = \"float64\"\naddress = {}\n\
+             [[device.point]]\nid = \"p1\"\ndatatype = \"float64\"\naddress = {}\n",
+        )
+        .unwrap();
+        let points: Vec<PointRef> =
+            config.devices[0].points.iter().map(|p| point_ref(p, None)).collect();
+        let (samples, failure, read) = split_link_lost(
+            Err(ConnectorError::LinkLost {
+                samples: vec![good.clone()],
+                reason: "read failed: BadConnectionClosed".into(),
+            }),
+            "opcua",
+            "plc",
+            &points,
+        );
+        // The point not read was not looked at: nothing is published for it.
         assert_eq!(samples.len(), 1);
         assert_eq!(samples[0].point, "p0");
+        assert!(read);
         assert_eq!(
             failure.unwrap_err().to_string(),
             "transport error: read failed: BadConnectionClosed"
         );
 
-        let (samples, failure) = split_link_lost(Ok(vec![good]));
+        let (samples, failure, read) = split_link_lost(Ok(vec![good]), "opcua", "plc", &points);
         assert_eq!(samples.len(), 1);
-        assert!(failure.is_ok());
-        let (samples, failure) = split_link_lost(Err(ConnectorError::Transport("gone".into())));
-        assert!(samples.is_empty());
+        assert!(failure.is_ok() && read);
+        // A read that failed outright publishes every point bad (§5.1).
+        let (samples, failure, read) =
+            split_link_lost(Err(ConnectorError::Transport("gone".into())), "opcua", "plc", &points);
+        assert_eq!(samples.len(), 2);
+        assert!(samples.iter().all(|s| s.quality == Quality::Bad
+            && s.device == "plc"
+            && s.error.as_deref() == Some("transport error: gone")));
+        assert!(!read);
         assert_eq!(failure.unwrap_err().to_string(), "transport error: gone");
     }
 

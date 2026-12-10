@@ -450,15 +450,59 @@ static void arm_subscriptions(rt_t *rt, tdot_device_t *dev) {
                dev->name, dev->npushed);
 }
 
-static void connect_device(rt_t *rt, tdot_device_t *dev) {
+/* The next reconnect delay: doubling to the cap, as Rust's next_backoff. */
+static double next_backoff(double s) {
+    return s <= 0 ? BACKOFF_INITIAL_S : s * 2 > BACKOFF_MAX_S ? BACKOFF_MAX_S : s * 2;
+}
+
+/* Put the device on the reconnect schedule (contract §8.1): it is not polled
+ * until reconnect_at, and stays `recovering` until a healthy read. A device
+ * already recovering keeps the attempt its last reconnect scheduled, as Rust
+ * keeps its ReconnectEntry, so failures between attempts do not delay it. */
+static void schedule_reconnect(tdot_device_t *dev) {
+    dev->reconnect_pending = true;
+    if (dev->recovering)
+        return;
+    dev->recovering = true;
+    dev->backoff_s = BACKOFF_INITIAL_S;
+    dev->reconnect_at = tdot_mono() + dev->backoff_s;
+}
+
+/* The device's transport works again: a healthy read (or, for a push-only
+ * device, a live subscription) publishes `connected` and ends the recovery,
+ * resetting the backoff. */
+static void link_healthy(rt_t *rt, tdot_device_t *dev) {
+    dev->recovering = false;
+    dev->backoff_s = 0;
+    publish_link(rt, dev, TDOT_LINK_CONNECTED);
+}
+
+/* Connect a device. `initial` is the connect of a startup or a reload, which
+ * publishes `connected` at once; a reconnect (§8.1) does not -- the transport
+ * may connect while every read still fails, and only a healthy read publishes
+ * `connected`, which is what keeps the link from flapping. A failed attempt
+ * publishes `disconnected`: that status means a connect failed. */
+static void connect_device(rt_t *rt, tdot_device_t *dev, bool initial) {
     char err[TDOT_REASON_MAX] = "";
+    if (initial) {
+        /* A new configuration starts the schedule afresh. */
+        dev->recovering = false;
+        dev->backoff_s = 0;
+    }
     if (rt->conn->connect_device(rt->conn, dev, err, sizeof err) == 0) {
         dev->link_reason[0] = '\0';
-        dev->backoff_s = 0;
+        dev->reconnect_pending = false;
+        dev->resubscribe_at = 0;
         /* What was published before the link dropped may be long stale. */
         reset_device_reports(dev);
         arm_subscriptions(rt, dev);
-        publish_link(rt, dev, TDOT_LINK_CONNECTED);
+        if (initial || !dev->recovering) {
+            link_healthy(rt, dev);
+        } else {
+            /* The next attempt, should the reads still fail. */
+            dev->backoff_s = next_backoff(dev->backoff_s);
+            dev->reconnect_at = tdot_mono() + dev->backoff_s;
+        }
         /* What the slots of grouped output hold dates from before the link
          * dropped: the device stays stale (§5.5) until it delivers again, as
          * in Rust, which clears it on the first healthy read, not on connect.
@@ -471,25 +515,30 @@ static void connect_device(rt_t *rt, tdot_device_t *dev) {
         logmsg("warn", "device %s: connect failed: %s", dev->name, err);
         snprintf(dev->link_reason, sizeof dev->link_reason, "%s", err);
         publish_link(rt, dev, TDOT_LINK_DISCONNECTED);
-        dev->backoff_s = dev->backoff_s > 0
-                             ? (dev->backoff_s * 2 > BACKOFF_MAX_S
-                                    ? BACKOFF_MAX_S
-                                    : dev->backoff_s * 2)
-                             : BACKOFF_INITIAL_S;
+        dev->reconnect_pending = true;
+        dev->recovering = true;
+        dev->backoff_s = next_backoff(dev->backoff_s);
         dev->reconnect_at = tdot_mono() + dev->backoff_s;
         logmsg("info", "device %s: retrying in %.0fs", dev->name,
                dev->backoff_s);
     }
 }
 
-static void mark_transport_down(rt_t *rt, tdot_device_t *dev) {
+/* A read or a heartbeat failed at the transport, or a whole pass came back
+ * bad (contract §8.1): a connected device goes `degraded` (one that is not
+ * connected keeps its status), its transport is released, and it is not
+ * polled again until it has been reconnected. */
+static void link_lost(rt_t *rt, tdot_device_t *dev) {
     clear_subscriptions(rt, dev);
     rt->conn->disconnect_device(rt->conn, dev);
-    publish_link(rt, dev, TDOT_LINK_DISCONNECTED);
-    dev->backoff_s = BACKOFF_INITIAL_S;
-    dev->reconnect_at = tdot_mono() + dev->backoff_s;
+    if (dev->link == TDOT_LINK_CONNECTED)
+        publish_link(rt, dev, TDOT_LINK_DEGRADED);
+    else
+        tdot_batcher_set_stale(rt->batcher, (size_t)(dev - rt->cfg->devices), true,
+                               mono_ns());
+    schedule_reconnect(dev);
     logmsg("info", "device %s: reconnecting in %.0fs", dev->name,
-           dev->backoff_s);
+           dev->reconnect_at - tdot_mono() > 0 ? dev->reconnect_at - tdot_mono() : 0);
 }
 
 /* ---- command handling ----------------------------------------------------
@@ -1749,7 +1798,7 @@ static int try_configure(rt_t *rt, tdot_config_t *candidate, char *reason,
         logmsg("error", "re-configure of the previous config failed: %s", err2);
     for (size_t i = 0; i < cfg->ndevices; i++) {
         cfg->devices[i].link = TDOT_LINK_UNKNOWN;
-        connect_device(rt, &cfg->devices[i]);
+        connect_device(rt, &cfg->devices[i], true);
     }
     return -1;
 }
@@ -1766,7 +1815,7 @@ static void commit_config(rt_t *rt, tdot_config_t *candidate) {
     rebuild_concurrency(rt);
     publish_capabilities(rt);
     for (size_t i = 0; i < rt->cfg->ndevices; i++)
-        connect_device(rt, &rt->cfg->devices[i]);
+        connect_device(rt, &rt->cfg->devices[i], true);
 }
 
 /* Validate the candidate config end to end, persist it, and live-reload:
@@ -2026,6 +2075,10 @@ static void report_pass(rt_t *rt, const run_ctl_t *ctl) {
         tdot_device_t *dev = &rt->cfg->devices[i];
         if (is_busy(rt, i))
             continue; /* its points are the worker's until the read returns */
+        /* Not read while a reconnect is pending (§8.1): its transport is what
+         * failed. Its heartbeats are due again once it is back. */
+        if (dev->reconnect_pending)
+            continue;
         /* Nothing of this device is due yet (report.h, tdot_report_next_due):
          * a pass would visit every point to find that out. */
         if (now < dev->report_next)
@@ -2098,9 +2151,9 @@ static void report_pass(rt_t *rt, const run_ctl_t *ctl) {
         if (read > 0)
             judge_pass(dev, dev->reported, n, !transport_down && read > bad);
         if (transport_down)
-            mark_transport_down(rt, dev);
+            link_lost(rt, dev);
         else if (read > bad)
-            publish_link(rt, dev, TDOT_LINK_CONNECTED);
+            link_healthy(rt, dev);
     }
 }
 
@@ -2615,16 +2668,25 @@ static void finish_pass(rt_t *rt, tdot_device_t *dev, const poll_pass_t *pass, s
     if (pass->polled > 0)
         judge_pass(dev, dev->polled, n, !pass->transport_down && pass->bad < pass->polled);
     if (pass->transport_down) {
-        /* Before mark_transport_down puts the pushed points back on the poll. */
+        /* Before link_lost puts the pushed points back on the poll. */
         skip_unread(dev, n, now);
-        mark_transport_down(rt, dev);
+        link_lost(rt, dev);
         return;
     }
-    if (pass->polled > 0) {
-        /* whole batch failing degrades the link; any success is connected */
-        publish_link(rt, dev,
-                     pass->bad == pass->polled ? TDOT_LINK_DEGRADED : TDOT_LINK_CONNECTED);
-    }
+    if (pass->polled == 0)
+        return;
+    /* Any good reading is a healthy read (§8). A whole pass of bad samples
+     * speaks against the transport as a failure does, as in Rust -- some
+     * modules report a dead transport that way -- unless push delivery is
+     * live on the device: that proves the transport works, and a reconnect
+     * would only tear it down (a polled node that does not exist beside
+     * subscribed ones). Then the device is `degraded` and nothing more. */
+    if (pass->bad < pass->polled)
+        link_healthy(rt, dev);
+    else if (dev->npushed == 0)
+        link_lost(rt, dev);
+    else if (dev->link == TDOT_LINK_CONNECTED)
+        publish_link(rt, dev, TDOT_LINK_DEGRADED);
 }
 
 /* Run one connector to completion. Assumes the mosquitto library is already
@@ -2699,7 +2761,7 @@ static int run_connector(tdot_connector_t *conn, tdot_config_t *cfg,
 
     /* Initial connect for all devices. */
     for (size_t i = 0; i < cfg->ndevices; i++)
-        connect_device(&rt, &cfg->devices[i]);
+        connect_device(&rt, &cfg->devices[i], true);
     rebuild_concurrency(&rt);
 
     double deadline =
@@ -2733,12 +2795,20 @@ static int run_connector(tdot_connector_t *conn, tdot_config_t *cfg,
             /* A read in flight: its result is published when it returns. */
             if (is_busy(&rt, i))
                 continue;
-            if (dev->link == TDOT_LINK_DISCONNECTED) {
+            /* Not polled while a reconnect is pending (§8.1). */
+            if (dev->reconnect_pending) {
                 if (now < dev->reconnect_at)
                     continue;
-                connect_device(&rt, dev);
-                if (dev->link != TDOT_LINK_CONNECTED)
+                connect_device(&rt, dev, false);
+                if (dev->reconnect_pending)
                     continue;
+            }
+            /* A dead subscription beside polled points is re-armed on the
+             * transport the polls keep using; if that fails the points stay
+             * on the poll (arm_subscriptions), as in Rust. */
+            if (dev->resubscribe_at > 0 && now >= dev->resubscribe_at) {
+                dev->resubscribe_at = 0;
+                arm_subscriptions(&rt, dev);
             }
             /* A worker reads it (§5.6); its drain waits for the next pass. */
             if (rt.pool && now >= rt.due_at[i] && submit_due(&rt, i, now))
@@ -2780,8 +2850,23 @@ static int run_connector(tdot_connector_t *conn, tdot_config_t *cfg,
                     sink_ctx_t sink = {.rt = &rt, .read_ms = tdot_now_ms()};
                     int drained = rt.conn->drain_subscriptions(rt.conn, dev, push_sink, &sink);
                     end_of_pass(&rt);
-                    if (drained != 0)
-                        mark_transport_down(&rt, dev);
+                    /* A push-only device: the drain is all that judges its
+                     * link. One that also has polled points: its reads judge
+                     * the link, and a dead subscription is re-armed on its
+                     * own (contract §8.1), its points polled meanwhile. */
+                    bool polled = dev->polled ? dev->npolled > 0 : dev->npoints > 0;
+                    if (drained == 0 && !polled)
+                        link_healthy(&rt, dev);
+                    else if (drained != 0 && !polled)
+                        link_lost(&rt, dev);
+                    else if (drained != 0) {
+                        logmsg("warn",
+                               "device %s: push delivery is down; polling its points "
+                               "and re-subscribing in %.0fs",
+                               dev->name, BACKOFF_INITIAL_S);
+                        clear_subscriptions(&rt, dev);
+                        dev->resubscribe_at = tdot_mono() + BACKOFF_INITIAL_S;
+                    }
                 }
             }
         }

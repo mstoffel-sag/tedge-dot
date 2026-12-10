@@ -120,7 +120,7 @@ int main(void) {
     if (!rt.pool || !rt.jobs)
         return 1;
     tdot_device_t *dev = &cfg->devices[0];
-    connect_device(&rt, dev);
+    connect_device(&rt, dev, true);
     nlinks = 0;
 
     CHECK(submit_due(&rt, 0, tdot_mono()), "the device's read goes to a worker");
