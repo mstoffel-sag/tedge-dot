@@ -1376,6 +1376,15 @@ static void check_stall_decision(void) {
      * connector would be killed moments after launch. */
     CHECK(tdot_runtime_stall_idle(0, 900000, 5.0) < 0,
           "a loop that has not started ticking must not fire");
+    /* A read in flight on a worker holds the progress back (#169)... */
+    CHECK(tdot_runtime_progress_ms(9000, 2000) == 2000,
+          "an older worker stamp is the progress");
+    CHECK(tdot_runtime_stall_idle(tdot_runtime_progress_ms(9000, 2000), 9500, 5.0) == 7.5,
+          "a read stuck on a worker fires although the loop beats");
+    /* ...but no read in flight, or a newer one, leaves the loop's beat. */
+    CHECK(tdot_runtime_progress_ms(9000, 0) == 9000, "no read in flight: the beat");
+    CHECK(tdot_runtime_progress_ms(9000, 9400) == 9000, "a newer stamp: the beat");
+    CHECK(tdot_runtime_progress_ms(0, 2000) == 0, "a loop that has not started has no progress");
 }
 
 static void check_watchdog_period(void) {

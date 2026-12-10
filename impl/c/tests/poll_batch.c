@@ -35,6 +35,8 @@ static int failures = 0;
  * takes the link down and the one with nothing to read (-1: none). */
 static int lose_at = -1;
 static int no_data_at = -1;
+/* Whether the module reads on the runtime's workers (concurrent_reads). */
+static bool concurrent = false;
 /* Where the fake appends the size of each read_points call, one per line. */
 static FILE *calls;
 
@@ -75,6 +77,9 @@ static size_t fake_read_points(tdot_connector_t *self, tdot_device_t *dev,
                                tdot_point_t *const *pts, size_t n, tdot_sample_t *out,
                                int *rc) {
     fprintf(calls, "%zu\n", n);
+    /* Each call takes a few milliseconds, so a time taken per call would
+     * differ between the calls of one pass. */
+    usleep(5000);
     for (size_t k = 0; k < n; k++) {
         rc[k] = fake_read(self, dev, pts[k], &out[k]);
         if (rc[k] == -1)
@@ -152,6 +157,7 @@ static void run(bool batched, run_t *r) {
         conn->read_point = fake_read;
         if (batched)
             conn->read_points = fake_read_points;
+        conn->concurrent_reads = concurrent;
         conn->write_point = fake_write;
         conn->disconnect_device = fake_disconnect;
         conn->destroy = fake_destroy;
@@ -206,10 +212,13 @@ static void run(bool batched, run_t *r) {
         fclose(fp);
 }
 
-static void check_batches(void) {
+static void check_batches(bool on_workers) {
     run_t r;
     lose_at = no_data_at = -1;
+    concurrent = on_workers;
+    printf("check_batches(%s)\n", on_workers ? "concurrent" : "loop");
     run(true, &r);
+    concurrent = false;
     CHECK(r.ncalls == 3 && r.sizes[0] == TDOT_READ_POINTS_MAX &&
               r.sizes[1] == TDOT_READ_POINTS_MAX && r.sizes[2] == POINTS - 2 * TDOT_READ_POINTS_MAX,
           "one pass of %d points must be read in calls of %d, %d, %d: %zu call(s) of %zu, %zu, %zu",
@@ -218,15 +227,15 @@ static void check_batches(void) {
     CHECK(r.samples == POINTS && r.good == POINTS,
           "every point is published good with its own value: %d sample(s), %d good", r.samples,
           r.good);
-    /* One read time per call (contract §5), unless the module gave a source time. */
+    /* One read time for the whole pass (contract §5.4), across all three
+     * calls, unless the module gave a source time: grouped output then
+     * publishes the pass as one measurement, as the Rust runtime does. */
+    int first = SOURCE_TIMED == 0 ? 1 : 0;
     for (int i = 0; i < POINTS; i++) {
-        int first = i / TDOT_READ_POINTS_MAX * TDOT_READ_POINTS_MAX;
-        if (first == SOURCE_TIMED)
-            first++;
         if (i == SOURCE_TIMED)
             CHECK(r.ts_ms[i] == SOURCE_TS_MS, "p%d keeps its source time: %.3f", i, r.ts_ms[i]);
         else
-            CHECK(r.ts_ms[i] == r.ts_ms[first], "p%d shares its call's read time: %.3f vs %.3f",
+            CHECK(r.ts_ms[i] == r.ts_ms[first], "p%d shares the pass's read time: %.3f vs %.3f",
                   i, r.ts_ms[i], r.ts_ms[first]);
     }
     CHECK(strcmp(r.source_ts, "2026-01-01T00:00:00.913Z") == 0, "source ts: %s", r.source_ts);
@@ -279,7 +288,8 @@ static void check_no_data(void) {
 }
 
 int main(void) {
-    check_batches();
+    check_batches(false);
+    check_batches(true);
     check_point_by_point_pass_time();
     check_lost_link();
     check_no_data();

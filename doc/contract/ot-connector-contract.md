@@ -269,14 +269,25 @@ that they are objects and that each connector documents and schema-validates the
 
 ### 3.3 Validation rules
 
-- A point with `mode = "typed"` MUST declare a `datatype`.
+- A point with `mode = "typed"` MUST declare a `datatype`, unless its connector spec says its
+  address implies one (a Modbus coil or discrete input is a `bool`; a PROFIBUS bit field is
+  read as a `bool`, or a number for more than one bit). Every implementation of that connector
+  MUST then accept the point without one.
 - A point with `mode = "raw"` MUST NOT be rejected for missing `datatype`; decoding fields
   are ignored.
 - `id` MUST be unique within a device; `name` MUST be unique within a connector, and a
   connector MUST reject a repeated device name rather than let two definitions publish over
   each other on one entity's topics. Across the sources a device collects its points from
-  (§3.4) a repeated `id` is an override, not a duplicate; within one of those sources it is an
-  error.
+  (§3.4) a repeated `id` is an override, not a duplicate; within one of those sources (one
+  point library, or the device's own `[[device.point]]` list) it is an error.
+- A setting of the wrong type is an error, never read as its default: a non-string
+  `protocol`, `service_name`, `log_level`, `operation_timeout` or `stall_timeout`, an
+  `[mqtt] port` that is not an integer from 1 to 65535, and a `point_library_path` or
+  `points_from` that is not an array. An `operation_timeout` of `"0"` is an error (it would
+  bound nothing). A timeout string that is not a duration only warns and uses the default, so a
+  typo does not take a gateway's connectors offline.
+- The shared vectors in [test-vectors/config](test-vectors/config/) pin these rules; every
+  implementation runs them.
 - The rules above apply to the **resolved** point, after every `points_from` reference has
   been merged (§3.4).
 - A device `type`, where present, MUST be a non-empty string; a connector MUST reject a blank
@@ -1089,6 +1100,14 @@ The requester publishes the `init` message; the connector transitions it through
 remaining states on the **same topic** (retained). A clearing (empty retained) message ends
 the command lifecycle.
 
+A request the connector refuses before acting on it goes straight from `init` to `failed`, with
+no `executing`: a verb the connector does not support (`"reason": "unsupported verb: <verb>"`), or
+a malformed `write-batch` (§6.4). Such a refusal changes nothing on the device, so it does not
+reset the reporting state of §5.3 either.
+
+`reason` is text for people. Its wording may differ between runtimes and releases; a consumer
+MUST NOT parse it or match on more than a short substring.
+
 ### 6.2 The `write` verb (standard)
 
 Request (`status: "init"`):
@@ -1108,7 +1127,12 @@ Request (`status: "init"`):
   that per the point's `datatype`/`endianness`/`word_order`. A mapped point is written with its
   mapped value (`"running"`, not `1`); a value with no inverse fails the write.
 - For a `raw`-writable point, the request MUST instead provide `raw` (hex) and the connector
-  writes those bytes verbatim.
+  writes those bytes verbatim. A typed point MAY take `raw` too. A connector that writes raw
+  bytes uses `raw` over `value` when both are given: the bytes are written as given, and no
+  value map or transform applies. Hex that is odd in length, not hex, or empty fails the
+  write, as does `raw` alone to a connector that cannot write raw bytes. The result echoes
+  `raw`.
+- `value_repr` in a request is informational: no runtime or module interprets it.
 - The connector MUST reject (`failed`) a write to a point whose `access` does not permit it.
 
 Result (`status: "successful"`):
@@ -1246,6 +1270,12 @@ Each entry follows the `write` request rules (`value` for typed points, `raw` fo
 empty `writes` array is rejected (`failed`), so a malformed request cannot succeed without touching
 the device.
 
+The runtime checks the whole batch **before writing anything**: an entry without a `point`, or
+with neither `value` nor `raw`, refuses the batch (`failed`, `"results": []`, no `executing`),
+with a reason naming the entry, for example ``writes[1] has no `point` ``. A batch is never
+half-applied because of a malformed entry; only a write the device or module rejects can stop it
+part way.
+
 A request MAY carry an `origin` object: opaque correlation data the requester attaches. The
 connector MUST NOT interpret it, and MUST echo it verbatim into every transition it publishes
 for that command (`write` and `write-batch` alike). The topic is retained and holds exactly one
@@ -1358,6 +1388,11 @@ On startup a connector MUST publish a retained **capability descriptor** to
 `te/device/main/service/<service>/ot/capabilities`. JSON Schema:
 [schemas/status.schema.json](schemas/status.schema.json) (`capabilities` definition).
 
+Every object in the published descriptor has its keys in sorted (bytewise) order, at every
+depth, so two implementations publish the same bytes for the same descriptor and a consumer
+can compare or hash the retained message. Arrays keep their order. (The example below is
+written in reading order.)
+
 The fields are protocol-neutral; the **values** describe what a given connector supports. The
 example below is the Modbus connector's descriptor — a CAN or OPC-UA connector publishes the
 same fields with its own values (and typically `"subscribe": true`):
@@ -1422,7 +1457,9 @@ labels live here rather than in the sample envelope.
 - The connector MUST publish a retained service health message to
   `te/device/main/service/<service>/status/health` with at least
   `{"status":"up"|"down","time":"<rfc3339>"}` on startup and on health changes, following
-  the thin-edge service health convention.
+  the thin-edge service health convention. Health is retained at QoS 1. The MQTT last will is
+  the same `down` message; since the broker sends it later, its `time` is when the session
+  started.
 - For each device, the connector SHOULD publish a retained link-status message to
   `te/device/<device>/ot/<protocol>/status/link`:
 
@@ -1492,7 +1529,7 @@ therefore bounded on two levels, both configured in `[connector]`:
 
 | Setting | Default | Effect |
 | --- | --- | --- |
-| `operation_timeout` | `30s` | Upper bound on one protocol-module call (read batch, write, connect, subscribe). Exceeding it is reported as an ordinary transport error, so the `degraded` link and reconnect-with-backoff handling of §8 applies. |
+| `operation_timeout` | `30s` | Upper bound on one protocol-module call (read batch, write, connect, subscribe). Exceeding it is reported as an ordinary transport error, so the `degraded` link and reconnect-with-backoff handling of §8 applies. Must be greater than zero. |
 | `stall_timeout` | `120s` | How long the loop may make no progress before the connector is considered wedged, cancelled and restarted. The MQTT last will then marks the service `down`, so the outage is visible. Must exceed `operation_timeout`; `0` disables it. |
 
 A connector SHOULD additionally bound its own protocol requests (the Modbus module's

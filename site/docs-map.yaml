@@ -64,6 +64,10 @@ pages:
     slug: reference/contract/namespace-file-vectors
     section: Contract
     label: Namespace file vectors
+  - source: doc/contract/test-vectors/config/README.md
+    slug: reference/contract/config-vectors
+    section: Contract
+    label: Configuration loader vectors
 
   # Configuration
   - source: doc/reducing-data-volume.md

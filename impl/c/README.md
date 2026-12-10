@@ -65,7 +65,7 @@ are still inert. CI runs it.
 | Link status on a lost connection | ✅ | ✅ | One model (contract §8): `degraded` on a transport failure (and on a pass of only bad samples, without a reconnect while push delivery is live), no polling until the reconnect, bad samples for the failed reads, `connected` only after a healthy read, a doubling backoff, and a dead subscription beside polled points re-subscribed without touching the link. [`link_model.c`](tests/link_model.c) and [`link_model.rs`](../rust/crates/ot-conformance/tests/link_model.rs) pin the same sequence. Two differences: C re-subscribes on the transport it has where Rust reconnects first, and C names no `reason` on a `degraded` status. |
 | Push delivery (`subscribe`) | ✅ | ✅ | OPC UA monitored items; SNMP notifications. See "Push delivery" below for the CAN bus and SNMP differences. |
 | Point libraries (`points_from`) | ✅ | ✅ | Same search path, protocol scoping and merge rules (contract §3.4). The mirrored loader tests are [`library.rs`](../rust/crates/sdk/src/library.rs) and [`tests/config.c`](tests/config.c); the Modbus e2e suite resolves half its points through a library in both builds. |
-| Value maps (`map`) | ✅ | ✅ | Same rules and messages (contract §4.3): [`sdk/src/map.c`](sdk/src/map.c) mirrors [`map.rs`](../rust/crates/sdk/src/map.rs), and both run the shared vectors in `doc/contract/test-vectors/map/` ([`tests/map.c`](tests/map.c)). Conformance check B13 runs against both builds. The C build has no raw (hex) writes, so the vectors' raw bypass applies to Rust only. `as = "string"` cannot produce text longer than the 255-byte value buffer, which only a number above about 1e255 needs, so that conversion fails in C. |
+| Value maps (`map`) | ✅ | ✅ | Same rules and messages (contract §4.3): [`sdk/src/map.c`](sdk/src/map.c) mirrors [`map.rs`](../rust/crates/sdk/src/map.rs), and both run the shared vectors in `doc/contract/test-vectors/map/` ([`tests/map.c`](tests/map.c)). Conformance check B13 runs against both builds. Both run the vectors' raw bypass: a `raw` write skips the map. `as = "string"` cannot produce text longer than the 255-byte value buffer, which only a number above about 1e255 needs, so that conversion fails in C. |
 | `operation_timeout` | ✅ cancels the call | ✅ bounds the library | See "Liveness" below. |
 | `stall_timeout` | ✅ restarts the connector | ⚠️ restarts the process | See "Liveness" below. |
 | Reload on `SIGHUP` and on a detected config change | ✅ | ✅ | Both reload when the config files or the point libraries they reference change (`TEDGE_DOT_CONFIG_WATCH_INTERVAL`, default 2s; `run --no-watch` or `0` = SIGHUP only), and both idle on an empty config directory until a config appears. Same rules: a new file starts a connector, a removed one stops it, a change is applied in place and an unusable file leaves the running configuration alone. A connector that cannot start or restart is tried again after `TEDGE_DOT_RESTART_DELAY` and on every reload, while the process keeps running. Two differences:<br>• Unchanged files: Rust compares the resolved configuration, C the documents. A file reordered or respelt to mean the same thing is left alone by Rust but reconnects its devices in C.<br>• With `--output stdout` (no MQTT session): Rust restarts a connector whose file changed, C applies the change in place.<br>[`reload_e2e.robot`](../../connectors/modbus/tests/reload_e2e.robot) runs against both. |
@@ -78,6 +78,7 @@ are still inert. CI runs it.
 | `profibus-serial` | ✅ serial + `tcp://` | ❌ `tcp://` only | No serial PHY and no FDL token timing — fine against a device server or the simulator, not yet for a multi-master RS-485 bus. **No test yet.** |
 | CANopen segmented SDO | ❌ | ❌ | Neither implements it; expedited transfers (≤ 4 bytes) only. Not a parity gap. |
 | `stale` quality | ❌ | ❌ | Neither emits it; the contract allows it, no last-good cache exists. Not a parity gap. |
+| Raw (hex) writes (`raw` in `write`, `write-batch`) | ✅ | ✅ Modbus, CAN bus, CANopen, PROFIBUS | The SDK decodes the hex and calls the module's `write_raw` hook (contract §6.2); with a hook `raw` wins over `value`, and the result echoes it. SNMP and AVEVA PI have no hook yet: a request with only `raw` fails with "the … connector cannot write raw bytes", and one with a `value` too writes the value. OPC UA writes no raw bytes in either build. A PROFIBUS raw write must fit the configured output length; Rust grows its buffer. |
 | String / raw value length | unbounded | 255 / 256 bytes | Fixed buffers (`tdot_value_t.str`, `TDOT_RAW_MAX`): a longer string value is truncated to 255 bytes — an SNMP OCTET STRING at a UTF-8 character boundary — and `raw` to 256 bytes. |
 
 ### Push delivery
@@ -212,6 +213,15 @@ cancelled. Both end with the broker publishing the retained last-will health
 `operation_timeout` is raised, so one slow-but-legitimate call cannot cause a
 restart loop.
 
+With concurrent reads the call runs on a worker thread, and the loop keeps
+beating while it skips the busy device. Each read job therefore stamps its own
+progress after every module call, and the watchdog measures from the older of
+the loop's heartbeat and the oldest stamp of a read in flight: a read wedged on
+a worker restarts the process just as one wedged in the loop does. Before that,
+once a read has made no progress for one and a half times `operation_timeout`,
+the device's link turns `degraded` with an error in the log; the link is set
+again from the read's result if it ever returns (`tests/stall_worker.c`).
+
 ## Tests
 
 The C build is held to the same coverage as the Rust one:
@@ -224,6 +234,9 @@ The C build is held to the same coverage as the Rust one:
   the Rust crate, its configuration rules and an in-process loopback receive (`tests/snmp.c`);
   and the write direction of the per-point transform: the inverse math, integer rounding and
   the one write path the `write`/`write-batch` verbs and the CLI share (`tests/write.c`);
+  and the command handling shared with the Rust runtime: a `write-batch` checked whole before
+  any write, an unsupported verb refused with no `executing`, the same reasons, QoS 1 for
+  command transitions and the last will, which carries a `time` (`tests/commands.c`);
 - **describe parity** — [`ci/describe-parity.sh`](ci/describe-parity.sh) (`just
   c-describe-parity`) renders the Cumulocity DTM definitions of every connector config in the
   repo with both binaries and compares them parsed, so the tenant-side declaration cannot drift
@@ -248,6 +261,12 @@ The C build is held to the same coverage as the Rust one:
 
 Liveness is covered by `operation_timeout` and `stall_timeout` — see
 [Liveness](#liveness) above for how they differ from the Rust runtime's.
+
+The `config-vectors` CTest case runs the shared loader vectors
+([`doc/contract/test-vectors/config`](../../doc/contract/test-vectors/config/)), which the Rust
+loader runs too: a configuration either loads in both builds or is refused with the same
+message. `descriptor-order` checks the capability descriptor is published key-sorted, as the
+Rust build prints it.
 
 Debugging: `TDOT_OPCUA_DEBUG=1` keeps open62541's client handshake log on stdout.
 

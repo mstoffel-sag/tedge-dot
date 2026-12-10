@@ -1093,8 +1093,14 @@ pub async fn run_until_reloadable(
                 if is_request {
                     drain_reads!();
                 }
+                // A verb the module does not support is refused without touching the device
+                // (§6.1), so it leaves the reporting state alone.
                 let written = match route_command(&p.topic, &protocol, &service, &config) {
-                    CommandRoute::Device { device, .. } if is_request => Some(device.to_string()),
+                    CommandRoute::Device { device, verb }
+                        if is_request && is_device_verb(&connector.capabilities(), verb) =>
+                    {
+                        Some(device.to_string())
+                    }
                     _ => None,
                 };
                 match handle_command(
@@ -2327,6 +2333,16 @@ pub fn raw_unit_request(
 /// The verb that calls a `call_method` point (§6).
 pub const CALL_METHOD_VERB: &str = "call-method";
 
+/// Whether `verb` is a device command this connector acts on: one its module advertises, or one
+/// the runtime implements itself (`write-batch` on top of `write`, and `call-method`, which
+/// answers for itself when the module cannot call methods). Any other verb is refused before
+/// an `executing` (§6.1).
+fn is_device_verb(caps: &Capabilities, verb: &str) -> bool {
+    verb == CALL_METHOD_VERB
+        || caps.command_verbs.iter().any(|v| v == verb)
+        || (verb == "write-batch" && caps.command_verbs.iter().any(|v| v == "write"))
+}
+
 /// Configure `connector` with `config`, refusing a configuration with a `call_method` point when
 /// the connector does not support the `call-method` verb (§3.3): such a point could never be
 /// read, written or called. Every configure of a running or CLI connector goes through here.
@@ -2481,6 +2497,17 @@ async fn handle_command(
     if verb == CALL_METHOD_VERB {
         handle_call_method(connector, client, config, topic, &device, &json, limits).await?;
         debug!(%device, %verb, "command handled");
+        return Ok(false);
+    }
+
+    // A verb the module does not advertise is refused before anything happens (§6.1):
+    // `failed` straight from `init`, with no `executing`, as the C runtime does.
+    if !is_device_verb(&connector.capabilities(), verb) {
+        let reason = format!("unsupported verb: {verb}");
+        warn!(%device, %verb, "command refused: {reason}");
+        let failed = serde_json::json!({ "status": "failed", "reason": reason });
+        publish_retained(client, topic, with_origin(failed, json.get("origin")).to_string())
+            .await?;
         return Ok(false);
     }
 
@@ -4681,6 +4708,32 @@ protocol_address = {}
         read_only.command_verbs = vec![];
         augment_batch_caps(&mut read_only);
         assert!(read_only.command_verbs.is_empty());
+    }
+
+    /// The device verbs acted on (an `executing`, then a reporting reset) and the ones refused
+    /// straight from `init` (§6.1): only what the module advertises, plus what the runtime
+    /// implements itself.
+    #[test]
+    fn unadvertised_device_verbs_are_refused() {
+        let caps = Capabilities {
+            protocol: "modbus",
+            version: "0",
+            modes: vec![],
+            datatypes: vec![],
+            point_kinds: vec![],
+            command_verbs: vec!["write".into(), "write-coil".into()],
+            features: vec![],
+            subscribe: false,
+        };
+        for verb in ["write", "write-coil", "write-batch", CALL_METHOD_VERB] {
+            assert!(is_device_verb(&caps, verb), "{verb} is acted on");
+        }
+        for verb in ["rescan", "read", ""] {
+            assert!(!is_device_verb(&caps, verb), "{verb} is refused");
+        }
+        let read_only = Capabilities { command_verbs: vec![], ..caps };
+        assert!(!is_device_verb(&read_only, "write"));
+        assert!(!is_device_verb(&read_only, "write-batch"), "no batch without write");
     }
 
     /// The published capability descriptor carries the configuration's parameter keys (§7) —

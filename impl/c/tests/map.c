@@ -246,6 +246,17 @@ static int rec_write(tdot_connector_t *self, tdot_device_t *dev, tdot_point_t *p
     return 0;
 }
 
+static char g_written_raw[2 * TDOT_RAW_MAX + 1];
+
+static int rec_write_raw(tdot_connector_t *self, tdot_device_t *dev, tdot_point_t *pt,
+                         const uint8_t *bytes, size_t len, char *err, size_t errlen) {
+    (void)self, (void)dev, (void)pt, (void)err, (void)errlen;
+    for (size_t i = 0; i < len; i++)
+        snprintf(g_written_raw + 2 * i, 3, "%02x", bytes[i]);
+    g_writes++;
+    return 0;
+}
+
 static tdot_config_t *load_text(const char *body, char *err, size_t errlen) {
     char tmpl[] = "/tmp/tdot-map-XXXXXX";
     char *dir = mkdtemp(tmpl);
@@ -264,6 +275,31 @@ static tdot_config_t *load_text(const char *body, char *err, size_t errlen) {
     return cfg;
 }
 
+/* load_text with a point library `lib.toml` next to the config. */
+static tdot_config_t *load_text_lib(const char *lib, const char *body, char *err,
+                                    size_t errlen) {
+    char tmpl[] = "/tmp/tdot-map-XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    if (!dir) {
+        perror("mkdtemp");
+        exit(2);
+    }
+    char path[256], lib_path[256];
+    snprintf(lib_path, sizeof lib_path, "%s/lib.toml", dir);
+    FILE *fp = fopen(lib_path, "w");
+    fputs(lib, fp);
+    fclose(fp);
+    snprintf(path, sizeof path, "%s/modbus.toml", dir);
+    fp = fopen(path, "w");
+    fputs(body, fp);
+    fclose(fp);
+    tdot_config_t *cfg = tdot_config_load(path, err, errlen);
+    unlink(path);
+    unlink(lib_path);
+    rmdir(dir);
+    return cfg;
+}
+
 #define HEADER                                                                 \
     "[connector]\nprotocol = \"modbus\"\n\n[[device]]\nname = \"d\"\n"        \
     "protocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\n"
@@ -272,8 +308,6 @@ static void run_writes(const cJSON *vectors) {
     const cJSON *v;
     cJSON_ArrayForEach(v, cJSON_GetObjectItem(vectors, "write")) {
         const char *name = cJSON_GetObjectItem(v, "name")->valuestring;
-        if (cJSON_GetObjectItem(v, "raw"))
-            continue; /* the C runtime has no raw (hex) writes */
         char text[8192];
         size_t o = (size_t)snprintf(text, sizeof text,
                                     HEADER "  [[device.point]]\n  id = \"p\"\n"
@@ -296,6 +330,19 @@ static void run_writes(const cJSON *vectors) {
         }
         tdot_device_t *dev = &cfg->devices[0];
         tdot_point_t *pt = tdot_device_point(dev, "p");
+        const cJSON *raw = cJSON_GetObjectItem(v, "raw");
+        if (cJSON_IsString(raw)) {
+            /* Raw bytes are written verbatim: no map, no transform. */
+            tdot_connector_t conn = {.protocol = "rec", .write_point = rec_write,
+                                     .write_raw = rec_write_raw};
+            g_written_raw[0] = '\0';
+            int rc = tdot_connector_write_raw(&conn, dev, pt, raw->valuestring, err, sizeof err);
+            const char *want = cJSON_GetObjectItem(v, "device_raw")->valuestring;
+            CHECK(rc == 0 && !strcmp(g_written_raw, want), "%s: rc %d err '%s', wrote '%s'",
+                  name, rc, err, g_written_raw);
+            tdot_config_free(cfg);
+            continue;
+        }
         tdot_value_t in;
         memset(&in, 0, sizeof in);
         const cJSON *jv = cJSON_GetObjectItem(v, "value");
@@ -384,14 +431,18 @@ static void check_loader(void) {
     CHECK(!cfg && strstr(err, "point 'p': map must be a table"), "not a table: %s", err);
     tdot_config_free(cfg);
 
-    /* a later definition replaces the map whole; `{}` removes it */
-    cfg = load_text(HEADER "  [[device.point]]\n  id = \"p\"\n  datatype = \"uint16\"\n"
-                           "  address = {}\n  map = { cases = [{ eq = 0, to = \"off\" }] }\n"
-                           "  [[device.point]]\n  id = \"p\"\n  map = { as = \"bool\" }\n"
-                           "  [[device.point]]\n  id = \"q\"\n  datatype = \"uint16\"\n"
-                           "  address = {}\n  map = { as = \"string\" }\n"
-                           "  [[device.point]]\n  id = \"q\"\n  map = {}\n",
-                    err, sizeof err);
+    /* a later definition replaces the map whole; `{}` removes it. The later
+     * definition is the device's own over a library's: one source may not
+     * name an id twice (§3.3). */
+    cfg = load_text_lib("[library]\nprotocol = \"modbus\"\n"
+                        "[[point]]\nid = \"p\"\ndatatype = \"uint16\"\n"
+                        "address = {}\nmap = { cases = [{ eq = 0, to = \"off\" }] }\n"
+                        "[[point]]\nid = \"q\"\ndatatype = \"uint16\"\n"
+                        "address = {}\nmap = { as = \"string\" }\n",
+                        HEADER "  points_from = [\"./lib.toml\"]\n"
+                        "  [[device.point]]\n  id = \"p\"\n  map = { as = \"bool\" }\n"
+                        "  [[device.point]]\n  id = \"q\"\n  map = {}\n",
+                        err, sizeof err);
     CHECK(cfg != NULL, "replacement config: %s", err);
     if (!cfg)
         return;

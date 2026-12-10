@@ -402,6 +402,9 @@ static int read_point(tdot_connector_t *self, tdot_device_t *dev,
     return 0;
 }
 
+static int sdo_write(co_state_t *st, co_device_t *cd, co_point_t *cp, tdot_point_t *pt,
+                     const uint8_t *bytes, size_t len, char *err, size_t errlen);
+
 static int write_point(tdot_connector_t *self, tdot_device_t *dev,
                        tdot_point_t *pt, const tdot_value_t *value, char *err,
                        size_t errlen) {
@@ -419,7 +422,26 @@ static int write_point(tdot_connector_t *self, tdot_device_t *dev,
     if (tdot_encode(pt->datatype, value, TDOT_ORDER_LITTLE, TDOT_ORDER_LITTLE,
                     bytes, &len, err, errlen) != 0)
         return -1;
+    return sdo_write(st, cd, cp, pt, bytes, len, err, errlen);
+}
 
+/* A raw write (contract §6.2): the bytes go into the SDO download verbatim,
+ * as in the Rust module (expedited, so 1 to 4 of them). */
+static int write_raw(tdot_connector_t *self, tdot_device_t *dev, tdot_point_t *pt,
+                     const uint8_t *bytes, size_t len, char *err, size_t errlen) {
+    co_state_t *st = self->state;
+    co_device_t *cd = dev->proto;
+    co_point_t *cp = pt->proto;
+    if (!cd->connected || st->fd < 0) {
+        snprintf(err, errlen, "device not connected");
+        return -1;
+    }
+    return sdo_write(st, cd, cp, pt, bytes, len, err, errlen);
+}
+
+/* Download `len` bytes to the point's object with an expedited SDO. */
+static int sdo_write(co_state_t *st, co_device_t *cd, co_point_t *cp, tdot_point_t *pt,
+                     const uint8_t *bytes, size_t len, char *err, size_t errlen) {
     uint8_t req[8], resp[8];
     if (sdo_download_request(cp->index, cp->subindex, bytes, len, req) != 0) {
         snprintf(err, errlen,
@@ -470,6 +492,7 @@ tdot_connector_t *tdot_connector_canopen_new(void) {
     c->read_point = read_point;
     c->endpoint = endpoint;
     c->write_point = write_point;
+    c->write_raw = write_raw;
     c->disconnect_device = disconnect_device;
     c->destroy = destroy;
     return c;

@@ -43,11 +43,23 @@
  * (packaging/tedge-dot.service sets Restart=always). That is coarser than the
  * Rust behaviour -- which cancels and restarts the one wedged connector while
  * the others keep running -- because a pthread stuck in a blocking library call
- * cannot be safely cancelled. Documented in impl/c/README.md's parity table. */
+ * cannot be safely cancelled. Documented in impl/c/README.md's parity table.
+ *
+ * With concurrent reads a protocol call runs on a worker, not in the loop, and
+ * the loop keeps beating while it skips the busy device. So each read job
+ * stamps its own progress after every module call, and the loop publishes the
+ * oldest stamp of the jobs in flight as work_ms: the watchdog measures from the
+ * older of the two (tdot_runtime_progress_ms), and a read wedged on a worker
+ * trips it as one wedged in the loop does. A job in flight past the call bound
+ * (operation_timeout) by half again turns its device `degraded` first, so the
+ * problem shows before the restart (check_jobs). */
 typedef struct {
     /* tdot_mono() in milliseconds at the last loop tick; 0 before the loop
      * starts, which the watchdog treats as "not running yet". */
     _Atomic long long beat_ms;
+    /* The oldest progress stamp of the read jobs in flight (same clock), 0
+     * when none is running. */
+    _Atomic long long work_ms;
     double limit_s; /* connector.stall_timeout; 0 disables this slot */
     const char *name; /* config path, for the log line */
 } progress_t;
@@ -116,6 +128,8 @@ typedef struct {
     /* When each device next has a point due (monotonic seconds), set when its
      * read returns, so the loop does not scan its points until then. */
     double *due_at;
+    /* Each device's read job in flight (by index), NULL when none. */
+    struct job **jobs;
 } rt_t;
 
 static void wait_idle(rt_t *rt);
@@ -137,8 +151,10 @@ static void publish(rt_t *rt, const char *topic, const char *payload,
         /* samples go to stdout; everything else is log-only */
         return;
     }
-    mosquitto_publish(rt->mosq, NULL, topic, (int)strlen(payload), payload, 0,
-                      retained);
+    /* Retained state (health, link status) at QoS 1, as the Rust runtime
+     * publishes it; samples and other live data at QoS 0. */
+    mosquitto_publish(rt->mosq, NULL, topic, (int)strlen(payload), payload,
+                      retained ? 1 : 0, retained);
 }
 
 /* ---- reporting policy (contract §5.3) ----------------------------------------
@@ -555,27 +571,37 @@ static void publish_status(rt_t *rt, const char *topic, const char *status,
                            const char *reason, const cJSON *req);
 static char *augmented_capabilities(const char *json, const tdot_config_t *cfg);
 
+/* A command transition (§6): retained, at QoS 1 like the Rust runtime, so a
+ * result is not lost on its way to the broker. */
 static void publish_retained(rt_t *rt, const char *topic, cJSON *obj) {
     char *payload = cJSON_PrintUnformatted(obj);
-    mosquitto_publish(rt->mosq, NULL, topic, (int)strlen(payload), payload, 0,
+    mosquitto_publish(rt->mosq, NULL, topic, (int)strlen(payload), payload, 1,
                       true);
     free(payload);
 }
 
 /* Execute one point write; returns 0 on success, else fills `reason`. The
- * requested value is in engineering units; the connector gets the raw one. */
+ * requested value is in engineering units; the connector gets the raw one.
+ * A request with `raw` (hex) writes those bytes verbatim instead (contract
+ * §6.2), whatever `value` says, when the module can write raw bytes. */
 static int do_write(rt_t *rt, tdot_device_t *dev, const char *dev_name,
-                    const char *point_id, const cJSON *jvalue, char *reason,
-                    size_t reason_len) {
+                    const char *point_id, const cJSON *jvalue, const cJSON *jraw,
+                    char *reason, size_t reason_len) {
     tdot_point_t *pt = (dev && point_id) ? tdot_device_point(dev, point_id) : NULL;
     tdot_value_t value;
     if (!dev) {
         snprintf(reason, reason_len, "unknown device: %s", dev_name);
     } else if (!pt) {
-        snprintf(reason, reason_len, "unknown point: %s",
-                 point_id ? point_id : "(missing)");
+        /* Rust's wording (ConnectorError::UnknownPoint). */
+        snprintf(reason, reason_len, "unknown point %s on device %s",
+                 point_id ? point_id : "(missing)", dev->name);
     } else if (!(pt->access & TDOT_ACCESS_WRITE)) {
         snprintf(reason, reason_len, "point %s is not writable", pt->id);
+    } else if (cJSON_IsString(jraw) && (rt->conn->write_raw || !jvalue)) {
+        /* A module without raw writes still takes `value` when the request
+         * has one, as the Rust modules that ignore `raw` do (OPC UA). */
+        return tdot_connector_write_raw(rt->conn, dev, pt, jraw->valuestring, reason,
+                                        reason_len);
     } else if (json_to_value(jvalue, &value) != 0) {
         snprintf(reason, reason_len, "missing or invalid value");
     } else if (tdot_connector_write(rt->conn, dev, pt, &value, reason,
@@ -609,6 +635,7 @@ static void handle_write(rt_t *rt, const char *topic, const char *dev_name,
     const cJSON *jpoint = cJSON_GetObjectItem(req, "point");
     const char *point_id = cJSON_IsString(jpoint) ? jpoint->valuestring : NULL;
     const cJSON *jv = cJSON_GetObjectItem(req, "value");
+    const cJSON *jraw = cJSON_GetObjectItem(req, "raw");
 
     cJSON *exec = cJSON_CreateObject();
     cJSON_AddStringToObject(exec, "status", "executing");
@@ -619,7 +646,7 @@ static void handle_write(rt_t *rt, const char *topic, const char *dev_name,
     cJSON_Delete(exec);
 
     char reason[TDOT_ERR_MAX] = "";
-    bool ok = do_write(rt, dev, dev_name, point_id, jv, reason, sizeof reason) == 0;
+    bool ok = do_write(rt, dev, dev_name, point_id, jv, jraw, reason, sizeof reason) == 0;
 
     cJSON *res = cJSON_CreateObject();
     cJSON_AddStringToObject(res, "status", ok ? "successful" : "failed");
@@ -628,6 +655,8 @@ static void handle_write(rt_t *rt, const char *topic, const char *dev_name,
     if (ok) {
         if (jv)
             cJSON_AddItemToObject(res, "value", cJSON_Duplicate(jv, 1));
+        if (cJSON_IsString(jraw)) /* echoed as the Rust runtime does */
+            cJSON_AddStringToObject(res, "raw", jraw->valuestring);
         logmsg("info", "cmd write %s/%s: ok", dev_name,
                point_id ? point_id : "?");
     } else {
@@ -666,8 +695,8 @@ static void handle_call_method(rt_t *rt, const char *topic, const char *dev_name
     /* Room for a namespace translation reason plus an OPC UA status name. */
     char reason[512] = "";
     if (!pt) {
-        snprintf(reason, sizeof reason, "unknown point: %s",
-                 point_id ? point_id : "(missing)");
+        snprintf(reason, sizeof reason, "unknown point %s on device %s",
+                 point_id ? point_id : "(missing)", dev->name);
     } else if (!(pt->access & TDOT_ACCESS_CALL)) {
         snprintf(reason, sizeof reason, "point %s is not a method", pt->id);
     } else if (args && !cJSON_IsArray(args)) {
@@ -710,7 +739,13 @@ static void handle_call_method(rt_t *rt, const char *topic, const char *dev_name
 /* `write-batch` (contract §6.4): {"status":"init","writes":[{point,value},...]}.
  * Writes run sequentially in request order and stop at the first failure; the
  * terminal message lists one result per attempted write. Implemented once
- * here on top of the connector's write_point, like the Rust SDK runtime. */
+ * here on top of the connector's write_point, like the Rust SDK runtime.
+ *
+ * Every entry is checked before anything is written, as the Rust runtime's
+ * parse_batch_writes does, with its wording: an entry without a `point`, or
+ * with neither `value` nor `raw`, refuses the whole batch with no write and
+ * no `executing`. Otherwise a malformed later entry would fail only after
+ * the earlier ones had changed the device. */
 static void handle_write_batch(rt_t *rt, const char *topic,
                                const char *dev_name, tdot_device_t *dev,
                                const cJSON *req) {
@@ -727,6 +762,29 @@ static void handle_write_batch(rt_t *rt, const char *topic,
     } else if (cJSON_GetArraySize(writes) == 0) {
         snprintf(reason, sizeof reason, "write-batch request has no writes");
         failed = true;
+    } else {
+        int i = 0;
+        const cJSON *w;
+        cJSON_ArrayForEach(w, writes) {
+            const cJSON *jp = cJSON_GetObjectItem(w, "point");
+            const cJSON *jv = cJSON_GetObjectItem(w, "value");
+            const cJSON *jr = cJSON_GetObjectItem(w, "raw");
+            if (!cJSON_IsString(jp) || jp->valuestring[0] == '\0') {
+                snprintf(reason, sizeof reason, "writes[%d] has no `point`", i);
+                failed = true;
+                break;
+            }
+            if ((!jv || cJSON_IsNull(jv)) && !cJSON_IsString(jr)) {
+                snprintf(reason, sizeof reason,
+                         "writes[%d] (%s) has neither `value` nor `raw`", i,
+                         jp->valuestring);
+                failed = true;
+                break;
+            }
+            i++;
+        }
+        if (failed)
+            logmsg("warn", "write-batch %s refused: %s", dev_name, reason);
     }
 
     if (!failed) {
@@ -748,13 +806,16 @@ static void handle_write_batch(rt_t *rt, const char *topic,
             const cJSON *jp = cJSON_GetObjectItem(w, "point");
             const char *point_id = cJSON_IsString(jp) ? jp->valuestring : NULL;
             const cJSON *jv = cJSON_GetObjectItem(w, "value");
+            const cJSON *jraw = cJSON_GetObjectItem(w, "raw");
             char why[TDOT_ERR_MAX] = "";
             cJSON *r = cJSON_CreateObject();
             cJSON_AddStringToObject(r, "point", point_id ? point_id : "");
-            if (do_write(rt, dev, dev_name, point_id, jv, why, sizeof why) == 0) {
+            if (do_write(rt, dev, dev_name, point_id, jv, jraw, why, sizeof why) == 0) {
                 cJSON_AddStringToObject(r, "status", "successful");
                 if (jv)
                     cJSON_AddItemToObject(r, "value", cJSON_Duplicate(jv, 1));
+                if (cJSON_IsString(jraw))
+                    cJSON_AddStringToObject(r, "raw", jraw->valuestring);
                 cJSON_AddItemToArray(results, r);
             } else {
                 snprintf(reason, sizeof reason, "write to %s failed: %s",
@@ -1066,6 +1127,41 @@ static char *augmented_capabilities(const char *json, const tdot_config_t *cfg) 
     return out;
 }
 
+/* Order every object's members by key, recursively (bytewise, as a Rust
+ * BTreeMap orders String keys). The Rust runtime prints the descriptor from
+ * a serde_json::Value, whose objects are sorted maps, so this makes the two
+ * builds publish the same bytes -- which matters to a consumer that compares
+ * or hashes the retained message. Arrays keep their order. */
+static int key_cmp(const void *a, const void *b) {
+    const cJSON *x = *(const cJSON *const *)a, *y = *(const cJSON *const *)b;
+    return strcmp(x->string, y->string);
+}
+
+static void sort_keys(cJSON *node) {
+    if (!node)
+        return;
+    for (cJSON *c = node->child; c; c = c->next)
+        sort_keys(c);
+    if (!cJSON_IsObject(node) || !node->child)
+        return;
+    size_t n = 0;
+    for (cJSON *c = node->child; c; c = c->next)
+        n++;
+    cJSON **items = malloc(n * sizeof *items);
+    if (!items)
+        return; /* unsorted is still valid JSON */
+    n = 0;
+    for (cJSON *c = node->child; c; c = c->next)
+        items[n++] = c;
+    qsort(items, n, sizeof *items, key_cmp);
+    for (size_t i = 0; i < n; i++) {
+        items[i]->prev = i ? items[i - 1] : items[n - 1]; /* cJSON: head->prev is the tail */
+        items[i]->next = i + 1 < n ? items[i + 1] : NULL;
+    }
+    node->child = items[0];
+    free(items);
+}
+
 /* Publish the retained capability descriptor (contract §7).
  *
  * Called at startup AND after a management command: its `point_labels` come
@@ -1085,6 +1181,7 @@ static void publish_capabilities(rt_t *rt) {
     tdot_budgets_t *b = tdot_budgets_new(rt->cfg, conn_endpoint, rt->conn);
     if (doc && b) {
         cJSON_AddItemToObject(doc, "endpoints", tdot_budgets_describe(b));
+        sort_keys(doc);
         char *with = cJSON_PrintUnformatted(doc);
         if (with) {
             free(caps);
@@ -1112,10 +1209,25 @@ static void subscribe_commands(rt_t *rt) {
     char topic[256];
     snprintf(topic, sizeof topic, "te/device/+/ot/%s/cmd/+/+",
              rt->cfg->protocol);
-    mosquitto_subscribe(rt->mosq, NULL, topic, 0);
+    /* QoS 1, as the Rust runtime subscribes: a command is not dropped on
+     * its way from the broker. */
+    mosquitto_subscribe(rt->mosq, NULL, topic, 1);
     snprintf(topic, sizeof topic, "te/device/main/service/%s/ot/cmd/+/+",
              rt->cfg->service_name);
-    mosquitto_subscribe(rt->mosq, NULL, topic, 0);
+    mosquitto_subscribe(rt->mosq, NULL, topic, 1);
+}
+
+/* The last will: health "down" (contract §8), retained at QoS 1, with the
+ * `time` every health message carries. The broker publishes it only after the
+ * connection is lost, so the time is when this session started, as in the
+ * Rust runtime -- the best the connector can know in advance. */
+static int set_last_will(struct mosquitto *mosq, const char *service_name) {
+    char topic[256], ts[40], payload[96];
+    snprintf(topic, sizeof topic, "te/device/main/service/%s/status/health",
+             service_name);
+    tdot_now_rfc3339(ts, sizeof ts);
+    snprintf(payload, sizeof payload, "{\"status\":\"down\",\"time\":\"%s\"}", ts);
+    return mosquitto_will_set(mosq, topic, (int)strlen(payload), payload, 1, true);
 }
 
 static void on_connect(struct mosquitto *mosq, void *ud, int rc) {
@@ -2121,6 +2233,11 @@ static bool poll_batched(rt_t *rt, tdot_device_t *dev, double now, poll_pass_t *
     }
     size_t n = dev->polled ? dev->npolled : dev->npoints;
     size_t k = 0;
+    /* One read time for the whole pass (contract §5.4), however many calls it
+     * takes: the first call's completion, as for a one-point-per-call module.
+     * A time per call would split a pass over more than TDOT_READ_POINTS_MAX
+     * points into several measurements, where Rust publishes one. */
+    double read_ms = 0;
     while (k < n && !pass->transport_down) {
         size_t m = 0;
         for (; k < n && m < TDOT_READ_POINTS_MAX; k++) {
@@ -2134,9 +2251,8 @@ static bool poll_batched(rt_t *rt, tdot_device_t *dev, double now, poll_pass_t *
             tdot_sample_init(&rt->batch_out[j]);
         size_t got = conn->read_points(conn, dev, rt->batch, m, rt->batch_out,
                                        rt->batch_rc);
-        /* One read time per call (contract §5), so a pass batches into one
-         * measurement. */
-        double read_ms = tdot_now_ms();
+        if (read_ms == 0)
+            read_ms = tdot_now_ms();
         beat(rt);
         if (got > m)
             got = m;
@@ -2165,7 +2281,12 @@ typedef struct job {
     tdot_point_t **pts;
     tdot_sample_t *out;
     int *rc;
-    double *read_ms; /* each point's read time: its call's completion */
+    double *read_ms; /* each point's read time: the job's first call's completion */
+    /* tdot_mono() in ms after the worker's last module call for this job (the
+     * job's start before the first); 0 until a worker runs it. Written by the
+     * worker, read by the loop (check_jobs). */
+    _Atomic long long progress_ms;
+    bool degraded; /* check_jobs turned the device degraded (loop only) */
     struct job *next;
 } job_t;
 
@@ -2199,6 +2320,11 @@ static void job_free(job_t *j) {
     free(j);
 }
 
+/* A job's progress: a module call returned (or the job started). */
+static void job_stamp(job_t *j) {
+    atomic_store(&j->progress_ms, (long long)(tdot_mono() * 1000.0));
+}
+
 /* Read a job's points through the module, on a worker thread. */
 static void run_job(pool_t *p, job_t *j) {
     tdot_connector_t *conn = p->conn;
@@ -2206,23 +2332,31 @@ static void run_job(pool_t *p, job_t *j) {
     size_t wanted = conn->read_wanted ? conn->read_wanted(conn, dev, j->n) : 1;
     tdot_inflight_t f;
     tdot_budgets_acquire(p->budgets, j->index, wanted, &f);
+    /* From here on the job's time is the device's: waiting for the budget is
+     * waiting on another job, which has its own stamp. */
+    job_stamp(j);
     for (size_t k = 0; k < j->n; k++)
         tdot_sample_init(&j->out[k]);
     if (conn->read_points_inflight) {
         size_t got = conn->read_points_inflight(conn, dev, j->pts, j->n, j->out, j->rc, &f);
+        job_stamp(j);
         j->got = got > j->n ? j->n : got;
         double ms = tdot_now_ms();
         for (size_t k = 0; k < j->got; k++)
             j->read_ms[k] = ms;
     } else if (conn->read_points) {
-        /* One read time per call (contract §5.4), TDOT_READ_POINTS_MAX at a time. */
+        /* TDOT_READ_POINTS_MAX at a time, with one read time for the whole
+         * job (contract §5.4): the first call's completion, as on the loop. */
         size_t k = 0;
+        double ms = 0;
         while (k < j->n) {
             size_t m = j->n - k < TDOT_READ_POINTS_MAX ? j->n - k : TDOT_READ_POINTS_MAX;
             size_t got = conn->read_points(conn, dev, j->pts + k, m, j->out + k, j->rc + k);
+            job_stamp(j);
             if (got > m)
                 got = m;
-            double ms = tdot_now_ms();
+            if (ms == 0)
+                ms = tdot_now_ms();
             for (size_t i = k; i < k + got; i++)
                 j->read_ms[i] = ms;
             j->got = k + got;
@@ -2236,6 +2370,7 @@ static void run_job(pool_t *p, job_t *j) {
         double ms = 0;
         for (size_t k = 0; k < j->n; k++) {
             j->rc[k] = conn->read_point(conn, dev, j->pts[k], &j->out[k]);
+            job_stamp(j);
             if (ms == 0)
                 ms = tdot_now_ms();
             j->read_ms[k] = ms;
@@ -2368,8 +2503,10 @@ static bool submit_due(rt_t *rt, size_t index, double now) {
             j->pts[j->n++] = pt;
     }
     rt->busy[index] = true;
+    rt->jobs[index] = j;
     if (!pool_submit(rt->pool, j)) {
         rt->busy[index] = false;
+        rt->jobs[index] = NULL;
         job_free(j);
         return false;
     }
@@ -2395,7 +2532,42 @@ static void finish_job(rt_t *rt, job_t *j) {
     }
     rt->due_at[j->index] = due;
     rt->busy[j->index] = false;
+    rt->jobs[j->index] = NULL;
     job_free(j);
+}
+
+/* Once a tick, from the loop: publish the oldest progress of the jobs in
+ * flight for the stall watchdog, and turn a device whose job has made no
+ * progress for operation_timeout and half again `degraded`, once per job. The
+ * call bound should have ended any call by then; the watchdog restarts the
+ * process at stall_timeout (at least twice operation_timeout), so this comes
+ * first. The device's link is set again when the job returns (finish_pass). */
+static void check_jobs(rt_t *rt) {
+    if (!rt->jobs)
+        return;
+    long long now_ms = (long long)(tdot_mono() * 1000.0);
+    long long limit_ms = (long long)(rt->cfg->operation_timeout_s * 1500.0);
+    long long oldest = 0;
+    for (size_t i = 0; i < rt->cfg->ndevices; i++) {
+        job_t *j = rt->jobs[i];
+        long long stamp = j ? atomic_load(&j->progress_ms) : 0;
+        if (stamp == 0)
+            continue; /* none, or still waiting for a worker */
+        if (oldest == 0 || stamp < oldest)
+            oldest = stamp;
+        if (!j->degraded && limit_ms > 0 && now_ms - stamp > limit_ms) {
+            tdot_device_t *dev = &rt->cfg->devices[i];
+            j->degraded = true;
+            logmsg("error",
+                   "device %s: a read has not returned for %.1fs (operation_timeout "
+                   "%.0fs): the protocol call is stuck",
+                   dev->name, (double)(now_ms - stamp) / 1000.0,
+                   rt->cfg->operation_timeout_s);
+            publish_link(rt, dev, TDOT_LINK_DEGRADED);
+        }
+    }
+    if (rt->progress)
+        atomic_store(&rt->progress->work_ms, oldest);
 }
 
 /* Publish the reads the workers have finished; with `all`, wait until no read
@@ -2457,12 +2629,14 @@ static void rebuild_concurrency(rt_t *rt) {
     tdot_budgets_free(rt->budgets);
     free(rt->busy);
     free(rt->due_at);
+    free(rt->jobs);
     rt->budgets = tdot_budgets_new(rt->cfg, conn_endpoint, rt->conn);
     rt->busy = calloc(rt->cfg->ndevices ? rt->cfg->ndevices : 1, sizeof *rt->busy);
     rt->due_at = calloc(rt->cfg->ndevices ? rt->cfg->ndevices : 1, sizeof *rt->due_at);
+    rt->jobs = calloc(rt->cfg->ndevices ? rt->cfg->ndevices : 1, sizeof *rt->jobs);
     if (rt->pool)
         rt->pool->budgets = rt->budgets;
-    if (!rt->budgets || !rt->busy || !rt->due_at) {
+    if (!rt->budgets || !rt->busy || !rt->due_at || !rt->jobs) {
         logmsg("warn", "out of memory for concurrent reads: devices are read one at a time");
         pool_free(rt->pool);
         rt->pool = NULL;
@@ -2472,6 +2646,8 @@ static void rebuild_concurrency(rt_t *rt) {
         rt->busy = NULL;
         free(rt->due_at);
         rt->due_at = NULL;
+        free(rt->jobs);
+        rt->jobs = NULL;
         return;
     }
     if (!rt->pool) {
@@ -2557,12 +2733,7 @@ static int run_connector(tdot_connector_t *conn, tdot_config_t *cfg,
         rt.mosq = mosquitto_new(client_id, true, &rt);
         mosquitto_message_callback_set(rt.mosq, on_message);
         mosquitto_connect_callback_set(rt.mosq, on_connect);
-        /* last will: health "down" */
-        char will_topic[256];
-        snprintf(will_topic, sizeof will_topic,
-                 "te/device/main/service/%s/status/health", cfg->service_name);
-        mosquitto_will_set(rt.mosq, will_topic, 17, "{\"status\":\"down\"}",
-                           0, true);
+        set_last_will(rt.mosq, cfg->service_name);
         if (mosquitto_connect(rt.mosq, cfg->mqtt_host, cfg->mqtt_port, 60) !=
             MOSQ_ERR_SUCCESS) {
             logmsg("error", "cannot connect to MQTT broker %s:%d",
@@ -2618,6 +2789,7 @@ static int run_connector(tdot_connector_t *conn, tdot_config_t *cfg,
         beat(&rt);
 
         collect_reads(&rt, false);
+        check_jobs(&rt);
         for (size_t i = 0; i < cfg->ndevices && !stop_requested(ctl); i++) {
             tdot_device_t *dev = &cfg->devices[i];
             /* A read in flight: its result is published when it returns. */
@@ -2734,6 +2906,7 @@ static int run_connector(tdot_connector_t *conn, tdot_config_t *cfg,
     tdot_budgets_free(rt.budgets);
     free(rt.busy);
     free(rt.due_at);
+    free(rt.jobs);
     if (rt.batcher)
         tdot_batcher_flush_all(rt.batcher, publish_measurement, &rt);
     for (size_t i = 0; i < cfg->ndevices; i++)
@@ -2810,6 +2983,12 @@ static int start_thread(pthread_t *thread, void *(*fn)(void *), void *arg) {
     return rc;
 }
 
+long long tdot_runtime_progress_ms(long long beat_ms, long long work_ms) {
+    if (beat_ms == 0)
+        return 0; /* the loop has not started: nothing to measure yet */
+    return work_ms > 0 && work_ms < beat_ms ? work_ms : beat_ms;
+}
+
 double tdot_runtime_stall_idle(long long beat_ms, long long now_ms,
                                double limit_s) {
     if (limit_s <= 0)
@@ -2867,7 +3046,9 @@ static void *watchdog_main(void *arg) {
             for (size_t i = 0; i < wd->n; i++) {
                 progress_t *p = wd->slots[i];
                 double idle_s = tdot_runtime_stall_idle(
-                    atomic_load(&p->beat_ms), now_ms, p->limit_s);
+                    tdot_runtime_progress_ms(atomic_load(&p->beat_ms),
+                                             atomic_load(&p->work_ms)),
+                    now_ms, p->limit_s);
                 if (idle_s < 0)
                     continue;
                 logmsg("error",
@@ -3019,6 +3200,7 @@ static bool worker_start(worker_t *w, watchdog_t *wd) {
     w->cfg = cfg;
     w->conn = conn;
     w->progress.beat_ms = 0;
+    w->progress.work_ms = 0;
     w->progress.limit_s = watchdog_wanted(w->opts) ? cfg->stall_timeout_s : 0;
     w->progress.name = w->path;
     w->ctl.stop = 0;
