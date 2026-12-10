@@ -466,6 +466,12 @@ add_executable(tedge-dot-commands tests/commands.c)
 target_link_libraries(tedge-dot-commands PRIVATE tedge_dot_sdk)
 add_test(NAME commands COMMAND tedge-dot-commands)
 
+# A read stuck on a worker holds the stall watchdog's progress back and turns
+# its device degraded before the watchdog fires (#169).
+add_executable(tedge-dot-stall-worker tests/stall_worker.c)
+target_link_libraries(tedge-dot-stall-worker PRIVATE tedge_dot_sdk)
+add_test(NAME stall-worker COMMAND tedge-dot-stall-worker)
+
 # OPC UA: the PKI directory and certificate trust over the PKI vectors the Rust build
 # validates too (connectors/opcua/conformance/tools/genpki.py; needs Python + cryptography).
 if(TDOT_OPCUA)
