@@ -85,6 +85,19 @@ static int fake_write(tdot_connector_t *self, tdot_device_t *dev, tdot_point_t *
     return 0;
 }
 
+/* The bytes of the last raw write, as hex. */
+static char raw_written[2 * TDOT_RAW_MAX + 1];
+
+static int fake_write_raw(tdot_connector_t *self, tdot_device_t *dev, tdot_point_t *pt,
+                          const uint8_t *bytes, size_t n, char *err, size_t len) {
+    (void)self, (void)dev, (void)err, (void)len;
+    if (nwritten < 8)
+        snprintf(written[nwritten++], sizeof written[0], "%s", pt->id);
+    for (size_t i = 0; i < n; i++)
+        snprintf(raw_written + 2 * i, 3, "%02x", bytes[i]);
+    return 0;
+}
+
 /* Deliver a command request to the runtime as the broker would. */
 static void command(rt_t *rt, const char *topic, const char *payload) {
     npublished = 0;
@@ -185,6 +198,59 @@ static void check_qos(rt_t *rt) {
               published[i].qos);
 }
 
+/* `raw` (contract §6.2): hex written verbatim through write_raw, winning over
+ * `value`, echoed in the result; refused when malformed or when the module
+ * cannot write raw bytes (#168). */
+static void check_raw_writes(rt_t *rt) {
+    const char *topic = "te/device/d/ot/fake/cmd/write/1";
+    char reason[256];
+    raw_written[0] = '\0';
+    command(rt, topic, "{\"status\":\"init\",\"point\":\"a\",\"raw\":\"00 ff\",\"value\":3}");
+    CHECK(nwritten == 1 && !strcmp(raw_written, "00ff"), "raw 00ff is written: %d write(s), %s",
+          nwritten, raw_written);
+    CHECK(npublished == 2 && strstr(published[1].payload, "\"status\":\"successful\"") &&
+              strstr(published[1].payload, "\"raw\":\"00 ff\""),
+          "the result echoes raw: %s", published[npublished - 1].payload);
+
+    command(rt, topic, "{\"status\":\"init\",\"point\":\"a\",\"raw\":\"0f0\"}");
+    CHECK(nwritten == 0 && strstr(published[1].payload, "raw is not hex"),
+          "odd-length hex is refused: %s", published[1].payload);
+    command(rt, topic, "{\"status\":\"init\",\"point\":\"a\",\"raw\":\"zz\"}");
+    CHECK(nwritten == 0 && strstr(published[1].payload, "raw is not hex"),
+          "non-hex is refused: %s", published[1].payload);
+    command(rt, topic, "{\"status\":\"init\",\"point\":\"a\",\"raw\":\"\"}");
+    CHECK(nwritten == 0 && strstr(published[1].payload, "raw is empty"), "empty raw: %s",
+          published[1].payload);
+    char big[2 * TDOT_RAW_MAX + 80];
+    int o = snprintf(big, sizeof big, "{\"status\":\"init\",\"point\":\"a\",\"raw\":\"");
+    for (int i = 0; i < TDOT_RAW_MAX + 1; i++)
+        o += snprintf(big + o, sizeof big - (size_t)o, "00");
+    snprintf(big + o, sizeof big - (size_t)o, "\"}");
+    command(rt, topic, big);
+    CHECK(nwritten == 0 && strstr(published[1].payload, "raw is longer than"),
+          "raw over TDOT_RAW_MAX is refused: %.120s", published[1].payload);
+
+    /* A batch entry with raw goes the same way. */
+    command(rt, "te/device/d/ot/fake/cmd/write-batch/1",
+            "{\"status\":\"init\",\"writes\":[{\"point\":\"b\",\"raw\":\"0102\"}]}");
+    CHECK(nwritten == 1 && !strcmp(raw_written, "0102") &&
+              strstr(published[1].payload, "\"raw\":\"0102\""),
+          "a batch raw write: %s", published[1].payload);
+
+    /* A module without write_raw refuses, naming itself. */
+    rt->conn->write_raw = NULL;
+    command(rt, topic, "{\"status\":\"init\",\"point\":\"a\",\"raw\":\"00ff\"}");
+    CHECK(nwritten == 0 && strcmp(json_string(published[1].payload, "reason", reason,
+                                              sizeof reason),
+                                  "the fake connector cannot write raw bytes") == 0,
+          "no write_raw: %s", reason);
+    /* ...but with a value too, it writes the value, as Rust's OPC UA does. */
+    command(rt, topic, "{\"status\":\"init\",\"point\":\"a\",\"raw\":\"00ff\",\"value\":5}");
+    CHECK(nwritten == 1 && strstr(published[1].payload, "\"status\":\"successful\""),
+          "no write_raw, with a value: %s", published[1].payload);
+    rt->conn->write_raw = fake_write_raw;
+}
+
 static void check_last_will(void) {
     memset(&will, 0, sizeof will);
     set_last_will(NULL, "tedge-dot-fake");
@@ -224,13 +290,15 @@ int main(void) {
         return 1;
     }
     tdot_connector_t conn = {
-        .protocol = "fake", .configure = fake_configure, .write_point = fake_write};
+        .protocol = "fake", .configure = fake_configure, .write_point = fake_write,
+        .write_raw = fake_write_raw};
     rt_t rt = {.cfg = cfg, .conn = &conn, .output = TDOT_OUTPUT_MQTT};
 
     check_malformed_batches(&rt);
     check_unsupported_verb(&rt);
     check_write_reasons(&rt);
     check_qos(&rt);
+    check_raw_writes(&rt);
     check_last_will();
 
     tdot_config_free(cfg);

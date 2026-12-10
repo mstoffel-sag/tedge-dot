@@ -121,6 +121,15 @@ struct tdot_connector {
                        tdot_point_t *pt, const tdot_value_t *value, char *err,
                        size_t errlen);
 
+    /* Optional: execute a raw write (contract §6.2): the request's `raw` hex,
+     * decoded by the runtime (at most TDOT_RAW_MAX bytes, at least one), to be
+     * written verbatim -- no value map, no transform, no datatype encoding.
+     * Any writable point may take one, typed or raw mode, as with the Rust
+     * modules, where `raw` wins over `value`. NULL: raw writes are refused
+     * (tdot_connector_write_raw). Returns 0 on success, -1 with err. */
+    int (*write_raw)(tdot_connector_t *self, tdot_device_t *dev, tdot_point_t *pt,
+                     const uint8_t *bytes, size_t len, char *err, size_t errlen);
+
     /* Optional: push delivery (contract §4.2), the C rendering of the Rust
      * trait's `subscribe`.
      *
@@ -228,6 +237,15 @@ int tdot_connector_configure(tdot_connector_t *conn, tdot_config_t *cfg, char *e
 int tdot_connector_write(tdot_connector_t *conn, tdot_device_t *dev,
                          tdot_point_t *pt, const tdot_value_t *value, char *err,
                          size_t errlen);
+
+/* Write `hex` (contract §6.2's `raw`, spaces allowed) to a point verbatim
+ * through the connector's write_raw: no map and no transform apply. Refuses
+ * hex that is odd in length, not hex, empty or longer than TDOT_RAW_MAX
+ * bytes, and a connector without write_raw. Returns 0, or -1 with err
+ * filled, in which case nothing is written. */
+int tdot_connector_write_raw(tdot_connector_t *conn, tdot_device_t *dev,
+                             tdot_point_t *pt, const char *hex, char *err,
+                             size_t errlen);
 
 #ifdef __cplusplus
 }

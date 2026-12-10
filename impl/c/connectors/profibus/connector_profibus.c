@@ -919,6 +919,8 @@ static int read_point(tdot_connector_t *self, tdot_device_t *dev,
     return 0;
 }
 
+static int flush_outputs(pb_state_t *st, pb_slave_t *sl);
+
 static int write_point(tdot_connector_t *self, tdot_device_t *dev,
                        tdot_point_t *pt, const tdot_value_t *value, char *err,
                        size_t errlen) {
@@ -972,7 +974,38 @@ static int write_point(tdot_connector_t *self, tdot_device_t *dev,
         }
         memcpy(&sl->outputs[pp->byte_offset], bytes, len);
     }
+    return flush_outputs(st, sl);
+}
 
+/* A raw write (contract §6.2): the bytes go into the output buffer verbatim
+ * at the point's byte_offset, as in the Rust module (which grows its buffer;
+ * this one is the slave's configured output length, as for a typed write). */
+static int write_raw(tdot_connector_t *self, tdot_device_t *dev, tdot_point_t *pt,
+                     const uint8_t *bytes, size_t len, char *err, size_t errlen) {
+    pb_state_t *st = self->state;
+    pb_slave_t *sl = dev->proto;
+    pb_point_t *pp = pt->proto;
+    if (pp->is_input) {
+        snprintf(err, errlen, "point direction is input; not writable");
+        return -1;
+    }
+    if (!st->thread_running) {
+        snprintf(err, errlen, "device not connected");
+        return -1;
+    }
+    pthread_mutex_lock(&st->lock);
+    if (pp->byte_offset + len > sl->output_len) {
+        pthread_mutex_unlock(&st->lock);
+        snprintf(err, errlen, "point needs bytes %zu..%zu but output buffer is %zu bytes",
+                 pp->byte_offset, pp->byte_offset + len, sl->output_len);
+        return -1;
+    }
+    memcpy(&sl->outputs[pp->byte_offset], bytes, len);
+    return flush_outputs(st, sl);
+}
+
+/* Called with st->lock held, after the output buffer changed; releases it. */
+static int flush_outputs(pb_state_t *st, pb_slave_t *sl) {
     uint64_t start = st->cycle_count;
     bool in_dx = sl->link == PB_LINK_DX;
     pthread_mutex_unlock(&st->lock);
@@ -1029,6 +1062,7 @@ tdot_connector_t *tdot_connector_profibus_new(void) {
     c->read_point = read_point;
     c->endpoint = endpoint;
     c->write_point = write_point;
+    c->write_raw = write_raw;
     c->disconnect_device = disconnect_device;
     c->destroy = destroy;
     return c;

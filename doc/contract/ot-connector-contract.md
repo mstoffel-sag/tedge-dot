@@ -1116,7 +1116,12 @@ Request (`status: "init"`):
   that per the point's `datatype`/`endianness`/`word_order`. A mapped point is written with its
   mapped value (`"running"`, not `1`); a value with no inverse fails the write.
 - For a `raw`-writable point, the request MUST instead provide `raw` (hex) and the connector
-  writes those bytes verbatim.
+  writes those bytes verbatim. A typed point MAY take `raw` too. A connector that writes raw
+  bytes uses `raw` over `value` when both are given: the bytes are written as given, and no
+  value map or transform applies. Hex that is odd in length, not hex, or empty fails the
+  write, as does `raw` alone to a connector that cannot write raw bytes. The result echoes
+  `raw`.
+- `value_repr` in a request is informational: no runtime or module interprets it.
 - The connector MUST reject (`failed`) a write to a point whose `access` does not permit it.
 
 Result (`status: "successful"`):

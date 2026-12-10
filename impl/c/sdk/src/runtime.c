@@ -518,10 +518,12 @@ static void publish_retained(rt_t *rt, const char *topic, cJSON *obj) {
 }
 
 /* Execute one point write; returns 0 on success, else fills `reason`. The
- * requested value is in engineering units; the connector gets the raw one. */
+ * requested value is in engineering units; the connector gets the raw one.
+ * A request with `raw` (hex) writes those bytes verbatim instead (contract
+ * §6.2), whatever `value` says, when the module can write raw bytes. */
 static int do_write(rt_t *rt, tdot_device_t *dev, const char *dev_name,
-                    const char *point_id, const cJSON *jvalue, char *reason,
-                    size_t reason_len) {
+                    const char *point_id, const cJSON *jvalue, const cJSON *jraw,
+                    char *reason, size_t reason_len) {
     tdot_point_t *pt = (dev && point_id) ? tdot_device_point(dev, point_id) : NULL;
     tdot_value_t value;
     if (!dev) {
@@ -532,6 +534,11 @@ static int do_write(rt_t *rt, tdot_device_t *dev, const char *dev_name,
                  point_id ? point_id : "(missing)", dev->name);
     } else if (!(pt->access & TDOT_ACCESS_WRITE)) {
         snprintf(reason, reason_len, "point %s is not writable", pt->id);
+    } else if (cJSON_IsString(jraw) && (rt->conn->write_raw || !jvalue)) {
+        /* A module without raw writes still takes `value` when the request
+         * has one, as the Rust modules that ignore `raw` do (OPC UA). */
+        return tdot_connector_write_raw(rt->conn, dev, pt, jraw->valuestring, reason,
+                                        reason_len);
     } else if (json_to_value(jvalue, &value) != 0) {
         snprintf(reason, reason_len, "missing or invalid value");
     } else if (tdot_connector_write(rt->conn, dev, pt, &value, reason,
@@ -565,6 +572,7 @@ static void handle_write(rt_t *rt, const char *topic, const char *dev_name,
     const cJSON *jpoint = cJSON_GetObjectItem(req, "point");
     const char *point_id = cJSON_IsString(jpoint) ? jpoint->valuestring : NULL;
     const cJSON *jv = cJSON_GetObjectItem(req, "value");
+    const cJSON *jraw = cJSON_GetObjectItem(req, "raw");
 
     cJSON *exec = cJSON_CreateObject();
     cJSON_AddStringToObject(exec, "status", "executing");
@@ -575,7 +583,7 @@ static void handle_write(rt_t *rt, const char *topic, const char *dev_name,
     cJSON_Delete(exec);
 
     char reason[TDOT_ERR_MAX] = "";
-    bool ok = do_write(rt, dev, dev_name, point_id, jv, reason, sizeof reason) == 0;
+    bool ok = do_write(rt, dev, dev_name, point_id, jv, jraw, reason, sizeof reason) == 0;
 
     cJSON *res = cJSON_CreateObject();
     cJSON_AddStringToObject(res, "status", ok ? "successful" : "failed");
@@ -584,6 +592,8 @@ static void handle_write(rt_t *rt, const char *topic, const char *dev_name,
     if (ok) {
         if (jv)
             cJSON_AddItemToObject(res, "value", cJSON_Duplicate(jv, 1));
+        if (cJSON_IsString(jraw)) /* echoed as the Rust runtime does */
+            cJSON_AddStringToObject(res, "raw", jraw->valuestring);
         logmsg("info", "cmd write %s/%s: ok", dev_name,
                point_id ? point_id : "?");
     } else {
@@ -733,13 +743,16 @@ static void handle_write_batch(rt_t *rt, const char *topic,
             const cJSON *jp = cJSON_GetObjectItem(w, "point");
             const char *point_id = cJSON_IsString(jp) ? jp->valuestring : NULL;
             const cJSON *jv = cJSON_GetObjectItem(w, "value");
+            const cJSON *jraw = cJSON_GetObjectItem(w, "raw");
             char why[TDOT_ERR_MAX] = "";
             cJSON *r = cJSON_CreateObject();
             cJSON_AddStringToObject(r, "point", point_id ? point_id : "");
-            if (do_write(rt, dev, dev_name, point_id, jv, why, sizeof why) == 0) {
+            if (do_write(rt, dev, dev_name, point_id, jv, jraw, why, sizeof why) == 0) {
                 cJSON_AddStringToObject(r, "status", "successful");
                 if (jv)
                     cJSON_AddItemToObject(r, "value", cJSON_Duplicate(jv, 1));
+                if (cJSON_IsString(jraw))
+                    cJSON_AddStringToObject(r, "raw", jraw->valuestring);
                 cJSON_AddItemToArray(results, r);
             } else {
                 snprintf(reason, sizeof reason, "write to %s failed: %s",
