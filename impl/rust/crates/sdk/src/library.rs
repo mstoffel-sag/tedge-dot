@@ -304,6 +304,56 @@ fn check_duration(table: &Value, key: &str) -> Result<(), String> {
     }
 }
 
+/// The types of the document's top-level settings (§3.3), with the C loader's messages
+/// (config.c `check_settings`): the typed parse would refuse most of these too, but with serde's
+/// wording, and an `operation_timeout` of zero would load. A timeout string that is no duration
+/// still only warns (`Limits`), as it always has in both runtimes: a typo must not take a
+/// gateway's connectors offline.
+fn check_settings(doc: &Value) -> Result<(), String> {
+    if let Some(connector) = doc.get("connector") {
+        let string = |v: &Value| v.is_str();
+        check_type(connector, "protocol", string, "a string")
+            .and_then(|()| check_type(connector, "service_name", string, "a string"))
+            .and_then(|()| check_type(connector, "log_level", string, "a string"))
+            .and_then(|()| check_type(connector, "operation_timeout", string, "a string"))
+            .and_then(|()| check_type(connector, "stall_timeout", string, "a string"))
+            .map_err(|e| format!("[connector] {e}"))?;
+        // The bound on every call (§8.1): zero would bound nothing, and the stall timeout
+        // derived from it would be shorter than the calls.
+        if let Some(text) = connector.get("operation_timeout").and_then(Value::as_str) {
+            if crate::config::parse_duration(text).is_some_and(|d| d.is_zero()) {
+                return Err(format!(
+                    "[connector] operation_timeout must be greater than zero (got '{text}')"
+                ));
+            }
+        }
+    }
+    if let Some(mqtt) = doc.get("mqtt") {
+        check_type(mqtt, "host", Value::is_str, "a string").map_err(|e| format!("[mqtt] {e}"))?;
+        check_type(
+            mqtt,
+            "port",
+            |v| v.as_integer().is_some_and(|p| (1..=65535).contains(&p)),
+            "an integer between 1 and 65535",
+        )
+        .map_err(|e| format!("[mqtt] {e}"))?;
+    }
+    Ok(())
+}
+
+/// §3.3: an id appears once within one source. A library is checked as it is read
+/// ([`read_library`]); this checks a device's own inline list, as the C loader does. Merging the
+/// repeat would let the second definition silently override the first.
+fn check_unique_ids(points: &[Value], device: &str) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for id in points.iter().filter_map(|p| p.get("id").and_then(Value::as_str)) {
+        if !seen.insert(id) {
+            return Err(format!("device '{device}' declares point '{id}' twice"));
+        }
+    }
+    Ok(())
+}
+
 /// `key` of `table`, when present, must satisfy `ok`, described as `expected`.
 fn check_type(
     table: &Value,
@@ -617,6 +667,7 @@ pub fn resolve(text: &str, base_dir: &Path) -> Result<ConnectorConfig, String> {
             .and_then(|()| crate::concurrency::check_positive(connector, "max_inflight_total"))
             .map_err(|e| format!("[connector] {e}"))?;
     }
+    check_settings(&doc)?;
     expand(&mut doc, base_dir)?;
     let mut config: ConnectorConfig = doc
         .try_into()
@@ -724,6 +775,9 @@ fn expand(doc: &mut Value, base_dir: &Path) -> Result<(), String> {
             .to_string();
         for point in device.get("point").and_then(Value::as_array).into_iter().flatten() {
             check_point_fields(point).map_err(|e| format!("device '{name}': {e}"))?;
+        }
+        if let Some(inline) = device.get("point").and_then(Value::as_array) {
+            check_unique_ids(inline, &name)?;
         }
         let refs = device_refs(device, &name)?;
         if refs.is_empty() {
@@ -1263,6 +1317,33 @@ fn merge_table(base: &mut Table, over: &Table) {
 mod tests {
     use super::*;
     use std::fs;
+
+    /// The shared loader vectors (doc/contract/test-vectors/config/vectors.json), which the C
+    /// loader runs too (impl/c/tests/config_vectors.c).
+    #[test]
+    fn shared_config_vectors() {
+        let text = include_str!("../../../../../doc/contract/test-vectors/config/vectors.json");
+        let doc: serde_json::Value = serde_json::from_str(text).unwrap();
+        let cases = doc["cases"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let dir = Dir::new("vectors");
+            if let Some(library) = case["library"].as_str() {
+                dir.write("lib.toml", library);
+            }
+            let result = resolve(case["config"].as_str().unwrap(), dir.path());
+            match case["error"].as_str() {
+                Some(want) => {
+                    let err = result.err().unwrap_or_else(|| panic!("{name}: loaded"));
+                    assert!(err.contains(want), "{name}: want '{want}', got '{err}'");
+                }
+                None => {
+                    result.unwrap_or_else(|e| panic!("{name}: {e}"));
+                }
+            }
+        }
+    }
 
     /// A temp directory that cleans itself up (the SDK has no dev-dependency on tempfile).
     struct Dir(PathBuf);

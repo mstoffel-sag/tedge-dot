@@ -269,14 +269,25 @@ that they are objects and that each connector documents and schema-validates the
 
 ### 3.3 Validation rules
 
-- A point with `mode = "typed"` MUST declare a `datatype`.
+- A point with `mode = "typed"` MUST declare a `datatype`, unless its connector spec says its
+  address implies one (a Modbus coil or discrete input is a `bool`; a PROFIBUS bit field is
+  read as a `bool`, or a number for more than one bit). Every implementation of that connector
+  MUST then accept the point without one.
 - A point with `mode = "raw"` MUST NOT be rejected for missing `datatype`; decoding fields
   are ignored.
 - `id` MUST be unique within a device; `name` MUST be unique within a connector, and a
   connector MUST reject a repeated device name rather than let two definitions publish over
   each other on one entity's topics. Across the sources a device collects its points from
-  (§3.4) a repeated `id` is an override, not a duplicate; within one of those sources it is an
-  error.
+  (§3.4) a repeated `id` is an override, not a duplicate; within one of those sources (one
+  point library, or the device's own `[[device.point]]` list) it is an error.
+- A setting of the wrong type is an error, never read as its default: a non-string
+  `protocol`, `service_name`, `log_level`, `operation_timeout` or `stall_timeout`, an
+  `[mqtt] port` that is not an integer from 1 to 65535, and a `point_library_path` or
+  `points_from` that is not an array. An `operation_timeout` of `"0"` is an error (it would
+  bound nothing). A timeout string that is not a duration only warns and uses the default, so a
+  typo does not take a gateway's connectors offline.
+- The shared vectors in [test-vectors/config](test-vectors/config/) pin these rules; every
+  implementation runs them.
 - The rules above apply to the **resolved** point, after every `points_from` reference has
   been merged (§3.4).
 - A device `type`, where present, MUST be a non-empty string; a connector MUST reject a blank
@@ -1377,6 +1388,11 @@ On startup a connector MUST publish a retained **capability descriptor** to
 `te/device/main/service/<service>/ot/capabilities`. JSON Schema:
 [schemas/status.schema.json](schemas/status.schema.json) (`capabilities` definition).
 
+Every object in the published descriptor has its keys in sorted (bytewise) order, at every
+depth, so two implementations publish the same bytes for the same descriptor and a consumer
+can compare or hash the retained message. Arrays keep their order. (The example below is
+written in reading order.)
+
 The fields are protocol-neutral; the **values** describe what a given connector supports. The
 example below is the Modbus connector's descriptor — a CAN or OPC-UA connector publishes the
 same fields with its own values (and typically `"subscribe": true`):
@@ -1485,7 +1501,7 @@ therefore bounded on two levels, both configured in `[connector]`:
 
 | Setting | Default | Effect |
 | --- | --- | --- |
-| `operation_timeout` | `30s` | Upper bound on one protocol-module call (read batch, write, connect, subscribe). Exceeding it is reported as an ordinary transport error, so the existing `degraded` link and reconnect-with-backoff handling applies. |
+| `operation_timeout` | `30s` | Upper bound on one protocol-module call (read batch, write, connect, subscribe). Exceeding it is reported as an ordinary transport error, so the existing `degraded` link and reconnect-with-backoff handling applies. Must be greater than zero. |
 | `stall_timeout` | `120s` | How long the loop may make no progress before the connector is considered wedged, cancelled and restarted. The MQTT last will then marks the service `down`, so the outage is visible. Must exceed `operation_timeout`; `0` disables it. |
 
 A connector SHOULD additionally bound its own protocol requests (the Modbus module's

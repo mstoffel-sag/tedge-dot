@@ -435,8 +435,11 @@ impl ConnectorConfig {
         if configured.is_zero() {
             return Duration::ZERO;
         }
-        let operation =
-            parse_duration(&self.connector.operation_timeout).unwrap_or(Duration::from_secs(30));
+        // The call bound the runtime applies (`Limits`): 30s when not a positive duration,
+        // which the loader refuses anyway.
+        let operation = parse_duration(&self.connector.operation_timeout)
+            .filter(|d| !d.is_zero())
+            .unwrap_or(Duration::from_secs(30));
         configured.max(operation.saturating_mul(2))
     }
 }

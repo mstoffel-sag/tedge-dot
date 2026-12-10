@@ -327,6 +327,13 @@ add_test(NAME golden-vectors
          COMMAND tedge-dot-golden
                  ${CMAKE_CURRENT_SOURCE_DIR}/../rust/crates/sdk/conformance/vectors.json)
 
+# The configuration loader (contract §3.3): the shared vectors library.rs runs too.
+add_executable(tedge-dot-config-vectors tests/config_vectors.c)
+target_link_libraries(tedge-dot-config-vectors PRIVATE tedge_dot_sdk)
+add_test(NAME config-vectors
+         COMMAND tedge-dot-config-vectors
+                 ${CMAKE_CURRENT_SOURCE_DIR}/../../doc/contract/test-vectors/config/vectors.json)
+
 # The reporting policy (contract §5.3): the shared vectors the Rust SDK's report.rs runs too.
 add_executable(tedge-dot-report tests/report.c)
 target_link_libraries(tedge-dot-report PRIVATE tedge_dot_sdk)
@@ -452,6 +459,11 @@ add_test(NAME cli-cleanup COMMAND tedge-dot-cli-cleanup)
 add_executable(tedge-dot-management-cleanup tests/management_cleanup.c)
 target_link_libraries(tedge-dot-management-cleanup PRIVATE tedge_dot_sdk)
 add_test(NAME management-cleanup COMMAND tedge-dot-management-cleanup)
+
+# The published capability descriptor is key-sorted, as the Rust build prints it (§7).
+add_executable(tedge-dot-descriptor-order tests/descriptor_order.c)
+target_link_libraries(tedge-dot-descriptor-order PRIVATE tedge_dot_sdk)
+add_test(NAME descriptor-order COMMAND tedge-dot-descriptor-order)
 
 # Grouped output keeps a reconnected device stale until it delivers again, so
 # `by = "sample"` does not republish values from before the link dropped.

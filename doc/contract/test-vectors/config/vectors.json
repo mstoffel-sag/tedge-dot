@@ -1,0 +1,106 @@
+{
+ "about": "Connector configurations both loaders (impl/c/sdk/src/config.c tdot_config_load, impl/rust/crates/sdk/src/library.rs resolve) must treat the same way. `config` is the whole connector configuration; `library`, when present, is written as lib.toml next to it. `error` is text the refusal must contain (the C build prefixes the config path), or null when the config loads. Run by impl/c/tests/config_vectors.c and library.rs `shared_config_vectors`.",
+ "cases": [
+  {
+   "name": "operation_timeout of zero",
+   "config": "[connector]\nprotocol = \"modbus\"\noperation_timeout = \"0\"\n\n[[device]]\nname = \"d\"\nprotocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\n",
+   "error": "[connector] operation_timeout must be greater than zero (got '0')"
+  },
+  {
+   "name": "operation_timeout not a string",
+   "config": "[connector]\nprotocol = \"modbus\"\noperation_timeout = 30\n\n[[device]]\nname = \"d\"\nprotocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\n",
+   "error": "[connector] operation_timeout must be a string"
+  },
+  {
+   "name": "operation_timeout that does not parse warns and loads",
+   "config": "[connector]\nprotocol = \"modbus\"\noperation_timeout = \"soon\"\n\n[[device]]\nname = \"d\"\nprotocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\n",
+   "error": null
+  },
+  {
+   "name": "stall_timeout not a string",
+   "config": "[connector]\nprotocol = \"modbus\"\nstall_timeout = 120\n\n[[device]]\nname = \"d\"\nprotocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\n",
+   "error": "[connector] stall_timeout must be a string"
+  },
+  {
+   "name": "log_level not a string",
+   "config": "[connector]\nprotocol = \"modbus\"\nlog_level = 3\n\n[[device]]\nname = \"d\"\nprotocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\n",
+   "error": "[connector] log_level must be a string"
+  },
+  {
+   "name": "service_name not a string",
+   "config": "[connector]\nprotocol = \"modbus\"\nservice_name = true\n\n[[device]]\nname = \"d\"\nprotocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\n",
+   "error": "[connector] service_name must be a string"
+  },
+  {
+   "name": "mqtt host not a string",
+   "config": "[connector]\nprotocol = \"modbus\"\n\n[mqtt]\nhost = 1\n\n[[device]]\nname = \"d\"\nprotocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\n",
+   "error": "[mqtt] host must be a string"
+  },
+  {
+   "name": "mqtt port as a string",
+   "config": "[connector]\nprotocol = \"modbus\"\n\n[mqtt]\nport = \"1883\"\n\n[[device]]\nname = \"d\"\nprotocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\n",
+   "error": "[mqtt] port must be an integer between 1 and 65535"
+  },
+  {
+   "name": "mqtt port of zero",
+   "config": "[connector]\nprotocol = \"modbus\"\n\n[mqtt]\nport = 0\n\n[[device]]\nname = \"d\"\nprotocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\n",
+   "error": "[mqtt] port must be an integer between 1 and 65535"
+  },
+  {
+   "name": "mqtt port above 65535",
+   "config": "[connector]\nprotocol = \"modbus\"\n\n[mqtt]\nport = 70000\n\n[[device]]\nname = \"d\"\nprotocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\n",
+   "error": "[mqtt] port must be an integer between 1 and 65535"
+  },
+  {
+   "name": "mqtt port in range",
+   "config": "[connector]\nprotocol = \"modbus\"\n\n[mqtt]\nport = 8883\n\n[[device]]\nname = \"d\"\nprotocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\n",
+   "error": null
+  },
+  {
+   "name": "point_library_path a number",
+   "config": "[connector]\nprotocol = \"modbus\"\npoint_library_path = 5\n\n[[device]]\nname = \"d\"\nprotocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\n",
+   "error": "[connector] point_library_path must be an array of directories"
+  },
+  {
+   "name": "point_library_path a table",
+   "config": "[connector]\nprotocol = \"modbus\"\npoint_library_path = { dir = \"x\" }\n\n[[device]]\nname = \"d\"\nprotocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\n",
+   "error": "[connector] point_library_path must be an array of directories"
+  },
+  {
+   "name": "points_from a number",
+   "config": "[connector]\nprotocol = \"modbus\"\n\n[[device]]\nname = \"d\"\nprotocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\npoints_from = 5\n",
+   "error": "device 'd': points_from must be an array of point-library names or paths"
+  },
+  {
+   "name": "points_from a string",
+   "config": "[connector]\nprotocol = \"modbus\"\n\n[[device]]\nname = \"d\"\nprotocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\npoints_from = \"lib\"\n",
+   "error": "device 'd': points_from must be an array of point-library names or paths"
+  },
+  {
+   "name": "points_from entry blank",
+   "config": "[connector]\nprotocol = \"modbus\"\n\n[[device]]\nname = \"d\"\nprotocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\npoints_from = [\"  \"]\n",
+   "error": "device 'd': points_from entries must be non-empty strings (point-library names or paths)"
+  },
+  {
+   "name": "point id twice in the device's own list",
+   "config": "[connector]\nprotocol = \"modbus\"\n\n[[device]]\nname = \"d\"\nprotocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\n[[device.point]]\nid = \"p\"\ndatatype = \"uint16\"\naddress = { table = \"holding\", address = 0 }\n[[device.point]]\nid = \"p\"\ndatatype = \"uint16\"\naddress = { table = \"holding\", address = 0 }\n",
+   "error": "device 'd' declares point 'p' twice"
+  },
+  {
+   "name": "inline definition over a library's",
+   "config": "[connector]\nprotocol = \"modbus\"\n\n[[device]]\nname = \"d\"\nprotocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\npoints_from = [\"./lib.toml\"]\n[[device.point]]\nid = \"p\"\ndatatype = \"int16\"\naddress = { table = \"holding\", address = 0 }\n",
+   "library": "[library]\nprotocol = \"modbus\"\n\n[[point]]\nid = \"p\"\ndatatype = \"uint16\"\naddress = { table = \"holding\", address = 0 }\n",
+   "error": null
+  },
+  {
+   "name": "typed coil without a datatype is a bool",
+   "config": "[connector]\nprotocol = \"modbus\"\n\n[[device]]\nname = \"d\"\nprotocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\n[[device.point]]\nid = \"c\"\naddress = { table = \"coil\", address = 0 }\n",
+   "error": null
+  },
+  {
+   "name": "typed discrete input without a datatype is a bool",
+   "config": "[connector]\nprotocol = \"modbus\"\n\n[[device]]\nname = \"d\"\nprotocol_address = { transport = \"tcp\", host = \"127.0.0.1\", port = 502, unit_id = 1 }\n[[device.point]]\nid = \"c\"\naddress = { table = \"discrete_input\", address = 0 }\n",
+   "error": null
+  }
+ ]
+}
