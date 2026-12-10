@@ -221,6 +221,9 @@ The C build is held to the same coverage as the Rust one:
   the Rust crate, its configuration rules and an in-process loopback receive (`tests/snmp.c`);
   and the write direction of the per-point transform: the inverse math, integer rounding and
   the one write path the `write`/`write-batch` verbs and the CLI share (`tests/write.c`);
+  and the command handling shared with the Rust runtime: a `write-batch` checked whole before
+  any write, an unsupported verb refused with no `executing`, the same reasons, QoS 1 for
+  command transitions and the last will, which carries a `time` (`tests/commands.c`);
 - **describe parity** — [`ci/describe-parity.sh`](ci/describe-parity.sh) (`just
   c-describe-parity`) renders the Cumulocity DTM definitions of every connector config in the
   repo with both binaries and compares them parsed, so the tenant-side declaration cannot drift
