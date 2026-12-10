@@ -137,8 +137,10 @@ static void publish(rt_t *rt, const char *topic, const char *payload,
         /* samples go to stdout; everything else is log-only */
         return;
     }
-    mosquitto_publish(rt->mosq, NULL, topic, (int)strlen(payload), payload, 0,
-                      retained);
+    /* Retained state (health, link status) at QoS 1, as the Rust runtime
+     * publishes it; samples and other live data at QoS 0. */
+    mosquitto_publish(rt->mosq, NULL, topic, (int)strlen(payload), payload,
+                      retained ? 1 : 0, retained);
 }
 
 /* ---- reporting policy (contract §5.3) ----------------------------------------
@@ -506,9 +508,11 @@ static void publish_status(rt_t *rt, const char *topic, const char *status,
                            const char *reason, const cJSON *req);
 static char *augmented_capabilities(const char *json, const tdot_config_t *cfg);
 
+/* A command transition (§6): retained, at QoS 1 like the Rust runtime, so a
+ * result is not lost on its way to the broker. */
 static void publish_retained(rt_t *rt, const char *topic, cJSON *obj) {
     char *payload = cJSON_PrintUnformatted(obj);
-    mosquitto_publish(rt->mosq, NULL, topic, (int)strlen(payload), payload, 0,
+    mosquitto_publish(rt->mosq, NULL, topic, (int)strlen(payload), payload, 1,
                       true);
     free(payload);
 }
@@ -523,8 +527,9 @@ static int do_write(rt_t *rt, tdot_device_t *dev, const char *dev_name,
     if (!dev) {
         snprintf(reason, reason_len, "unknown device: %s", dev_name);
     } else if (!pt) {
-        snprintf(reason, reason_len, "unknown point: %s",
-                 point_id ? point_id : "(missing)");
+        /* Rust's wording (ConnectorError::UnknownPoint). */
+        snprintf(reason, reason_len, "unknown point %s on device %s",
+                 point_id ? point_id : "(missing)", dev->name);
     } else if (!(pt->access & TDOT_ACCESS_WRITE)) {
         snprintf(reason, reason_len, "point %s is not writable", pt->id);
     } else if (json_to_value(jvalue, &value) != 0) {
@@ -617,8 +622,8 @@ static void handle_call_method(rt_t *rt, const char *topic, const char *dev_name
     /* Room for a namespace translation reason plus an OPC UA status name. */
     char reason[512] = "";
     if (!pt) {
-        snprintf(reason, sizeof reason, "unknown point: %s",
-                 point_id ? point_id : "(missing)");
+        snprintf(reason, sizeof reason, "unknown point %s on device %s",
+                 point_id ? point_id : "(missing)", dev->name);
     } else if (!(pt->access & TDOT_ACCESS_CALL)) {
         snprintf(reason, sizeof reason, "point %s is not a method", pt->id);
     } else if (args && !cJSON_IsArray(args)) {
@@ -661,7 +666,13 @@ static void handle_call_method(rt_t *rt, const char *topic, const char *dev_name
 /* `write-batch` (contract §6.4): {"status":"init","writes":[{point,value},...]}.
  * Writes run sequentially in request order and stop at the first failure; the
  * terminal message lists one result per attempted write. Implemented once
- * here on top of the connector's write_point, like the Rust SDK runtime. */
+ * here on top of the connector's write_point, like the Rust SDK runtime.
+ *
+ * Every entry is checked before anything is written, as the Rust runtime's
+ * parse_batch_writes does, with its wording: an entry without a `point`, or
+ * with neither `value` nor `raw`, refuses the whole batch with no write and
+ * no `executing`. Otherwise a malformed later entry would fail only after
+ * the earlier ones had changed the device. */
 static void handle_write_batch(rt_t *rt, const char *topic,
                                const char *dev_name, tdot_device_t *dev,
                                const cJSON *req) {
@@ -678,6 +689,29 @@ static void handle_write_batch(rt_t *rt, const char *topic,
     } else if (cJSON_GetArraySize(writes) == 0) {
         snprintf(reason, sizeof reason, "write-batch request has no writes");
         failed = true;
+    } else {
+        int i = 0;
+        const cJSON *w;
+        cJSON_ArrayForEach(w, writes) {
+            const cJSON *jp = cJSON_GetObjectItem(w, "point");
+            const cJSON *jv = cJSON_GetObjectItem(w, "value");
+            const cJSON *jr = cJSON_GetObjectItem(w, "raw");
+            if (!cJSON_IsString(jp) || jp->valuestring[0] == '\0') {
+                snprintf(reason, sizeof reason, "writes[%d] has no `point`", i);
+                failed = true;
+                break;
+            }
+            if ((!jv || cJSON_IsNull(jv)) && !cJSON_IsString(jr)) {
+                snprintf(reason, sizeof reason,
+                         "writes[%d] (%s) has neither `value` nor `raw`", i,
+                         jp->valuestring);
+                failed = true;
+                break;
+            }
+            i++;
+        }
+        if (failed)
+            logmsg("warn", "write-batch %s refused: %s", dev_name, reason);
     }
 
     if (!failed) {
@@ -1063,10 +1097,25 @@ static void subscribe_commands(rt_t *rt) {
     char topic[256];
     snprintf(topic, sizeof topic, "te/device/+/ot/%s/cmd/+/+",
              rt->cfg->protocol);
-    mosquitto_subscribe(rt->mosq, NULL, topic, 0);
+    /* QoS 1, as the Rust runtime subscribes: a command is not dropped on
+     * its way from the broker. */
+    mosquitto_subscribe(rt->mosq, NULL, topic, 1);
     snprintf(topic, sizeof topic, "te/device/main/service/%s/ot/cmd/+/+",
              rt->cfg->service_name);
-    mosquitto_subscribe(rt->mosq, NULL, topic, 0);
+    mosquitto_subscribe(rt->mosq, NULL, topic, 1);
+}
+
+/* The last will: health "down" (contract §8), retained at QoS 1, with the
+ * `time` every health message carries. The broker publishes it only after the
+ * connection is lost, so the time is when this session started, as in the
+ * Rust runtime -- the best the connector can know in advance. */
+static int set_last_will(struct mosquitto *mosq, const char *service_name) {
+    char topic[256], ts[40], payload[96];
+    snprintf(topic, sizeof topic, "te/device/main/service/%s/status/health",
+             service_name);
+    tdot_now_rfc3339(ts, sizeof ts);
+    snprintf(payload, sizeof payload, "{\"status\":\"down\",\"time\":\"%s\"}", ts);
+    return mosquitto_will_set(mosq, topic, (int)strlen(payload), payload, 1, true);
 }
 
 static void on_connect(struct mosquitto *mosq, void *ud, int rc) {
@@ -2068,6 +2117,11 @@ static bool poll_batched(rt_t *rt, tdot_device_t *dev, double now, poll_pass_t *
     }
     size_t n = dev->polled ? dev->npolled : dev->npoints;
     size_t k = 0;
+    /* One read time for the whole pass (contract §5.4), however many calls it
+     * takes: the first call's completion, as for a one-point-per-call module.
+     * A time per call would split a pass over more than TDOT_READ_POINTS_MAX
+     * points into several measurements, where Rust publishes one. */
+    double read_ms = 0;
     while (k < n && !pass->transport_down) {
         size_t m = 0;
         for (; k < n && m < TDOT_READ_POINTS_MAX; k++) {
@@ -2081,9 +2135,8 @@ static bool poll_batched(rt_t *rt, tdot_device_t *dev, double now, poll_pass_t *
             tdot_sample_init(&rt->batch_out[j]);
         size_t got = conn->read_points(conn, dev, rt->batch, m, rt->batch_out,
                                        rt->batch_rc);
-        /* One read time per call (contract §5), so a pass batches into one
-         * measurement. */
-        double read_ms = tdot_now_ms();
+        if (read_ms == 0)
+            read_ms = tdot_now_ms();
         beat(rt);
         if (got > m)
             got = m;
@@ -2112,7 +2165,7 @@ typedef struct job {
     tdot_point_t **pts;
     tdot_sample_t *out;
     int *rc;
-    double *read_ms; /* each point's read time: its call's completion */
+    double *read_ms; /* each point's read time: the job's first call's completion */
     struct job *next;
 } job_t;
 
@@ -2162,14 +2215,17 @@ static void run_job(pool_t *p, job_t *j) {
         for (size_t k = 0; k < j->got; k++)
             j->read_ms[k] = ms;
     } else if (conn->read_points) {
-        /* One read time per call (contract §5.4), TDOT_READ_POINTS_MAX at a time. */
+        /* TDOT_READ_POINTS_MAX at a time, with one read time for the whole
+         * job (contract §5.4): the first call's completion, as on the loop. */
         size_t k = 0;
+        double ms = 0;
         while (k < j->n) {
             size_t m = j->n - k < TDOT_READ_POINTS_MAX ? j->n - k : TDOT_READ_POINTS_MAX;
             size_t got = conn->read_points(conn, dev, j->pts + k, m, j->out + k, j->rc + k);
             if (got > m)
                 got = m;
-            double ms = tdot_now_ms();
+            if (ms == 0)
+                ms = tdot_now_ms();
             for (size_t i = k; i < k + got; i++)
                 j->read_ms[i] = ms;
             j->got = k + got;
@@ -2495,12 +2551,7 @@ static int run_connector(tdot_connector_t *conn, tdot_config_t *cfg,
         rt.mosq = mosquitto_new(client_id, true, &rt);
         mosquitto_message_callback_set(rt.mosq, on_message);
         mosquitto_connect_callback_set(rt.mosq, on_connect);
-        /* last will: health "down" */
-        char will_topic[256];
-        snprintf(will_topic, sizeof will_topic,
-                 "te/device/main/service/%s/status/health", cfg->service_name);
-        mosquitto_will_set(rt.mosq, will_topic, 17, "{\"status\":\"down\"}",
-                           0, true);
+        set_last_will(rt.mosq, cfg->service_name);
         if (mosquitto_connect(rt.mosq, cfg->mqtt_host, cfg->mqtt_port, 60) !=
             MOSQ_ERR_SUCCESS) {
             logmsg("error", "cannot connect to MQTT broker %s:%d",
