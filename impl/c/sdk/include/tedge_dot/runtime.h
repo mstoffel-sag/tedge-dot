@@ -89,6 +89,12 @@ int tdot_runtime_run_configs(const char *const *paths, size_t npaths,
  * the thread plumbing and the _exit() call.
  */
 
+/* The progress stamp the stall watchdog measures from: the loop's heartbeat,
+ * or the oldest stamp of a read in flight on a worker (work_ms, 0 for none)
+ * when that is older. A read wedged on a worker then counts as a stall even
+ * though the loop keeps beating. 0 while the loop has not started. */
+long long tdot_runtime_progress_ms(long long beat_ms, long long work_ms);
+
 /* Seconds a connector's loop has been stuck, or -1 when it has NOT stalled --
  * which includes a disabled slot (limit_s <= 0) and one that has not started
  * ticking yet (beat_ms == 0). Both must stay silent: a disabled watchdog must

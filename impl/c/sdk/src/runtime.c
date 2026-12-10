@@ -43,11 +43,23 @@
  * (packaging/tedge-dot.service sets Restart=always). That is coarser than the
  * Rust behaviour -- which cancels and restarts the one wedged connector while
  * the others keep running -- because a pthread stuck in a blocking library call
- * cannot be safely cancelled. Documented in impl/c/README.md's parity table. */
+ * cannot be safely cancelled. Documented in impl/c/README.md's parity table.
+ *
+ * With concurrent reads a protocol call runs on a worker, not in the loop, and
+ * the loop keeps beating while it skips the busy device. So each read job
+ * stamps its own progress after every module call, and the loop publishes the
+ * oldest stamp of the jobs in flight as work_ms: the watchdog measures from the
+ * older of the two (tdot_runtime_progress_ms), and a read wedged on a worker
+ * trips it as one wedged in the loop does. A job in flight past the call bound
+ * (operation_timeout) by half again turns its device `degraded` first, so the
+ * problem shows before the restart (check_jobs). */
 typedef struct {
     /* tdot_mono() in milliseconds at the last loop tick; 0 before the loop
      * starts, which the watchdog treats as "not running yet". */
     _Atomic long long beat_ms;
+    /* The oldest progress stamp of the read jobs in flight (same clock), 0
+     * when none is running. */
+    _Atomic long long work_ms;
     double limit_s; /* connector.stall_timeout; 0 disables this slot */
     const char *name; /* config path, for the log line */
 } progress_t;
@@ -116,6 +128,8 @@ typedef struct {
     /* When each device next has a point due (monotonic seconds), set when its
      * read returns, so the loop does not scan its points until then. */
     double *due_at;
+    /* Each device's read job in flight (by index), NULL when none. */
+    struct job **jobs;
 } rt_t;
 
 static void wait_idle(rt_t *rt);
@@ -2113,6 +2127,11 @@ typedef struct job {
     tdot_sample_t *out;
     int *rc;
     double *read_ms; /* each point's read time: its call's completion */
+    /* tdot_mono() in ms after the worker's last module call for this job (the
+     * job's start before the first); 0 until a worker runs it. Written by the
+     * worker, read by the loop (check_jobs). */
+    _Atomic long long progress_ms;
+    bool degraded; /* check_jobs turned the device degraded (loop only) */
     struct job *next;
 } job_t;
 
@@ -2146,6 +2165,11 @@ static void job_free(job_t *j) {
     free(j);
 }
 
+/* A job's progress: a module call returned (or the job started). */
+static void job_stamp(job_t *j) {
+    atomic_store(&j->progress_ms, (long long)(tdot_mono() * 1000.0));
+}
+
 /* Read a job's points through the module, on a worker thread. */
 static void run_job(pool_t *p, job_t *j) {
     tdot_connector_t *conn = p->conn;
@@ -2153,10 +2177,14 @@ static void run_job(pool_t *p, job_t *j) {
     size_t wanted = conn->read_wanted ? conn->read_wanted(conn, dev, j->n) : 1;
     tdot_inflight_t f;
     tdot_budgets_acquire(p->budgets, j->index, wanted, &f);
+    /* From here on the job's time is the device's: waiting for the budget is
+     * waiting on another job, which has its own stamp. */
+    job_stamp(j);
     for (size_t k = 0; k < j->n; k++)
         tdot_sample_init(&j->out[k]);
     if (conn->read_points_inflight) {
         size_t got = conn->read_points_inflight(conn, dev, j->pts, j->n, j->out, j->rc, &f);
+        job_stamp(j);
         j->got = got > j->n ? j->n : got;
         double ms = tdot_now_ms();
         for (size_t k = 0; k < j->got; k++)
@@ -2167,6 +2195,7 @@ static void run_job(pool_t *p, job_t *j) {
         while (k < j->n) {
             size_t m = j->n - k < TDOT_READ_POINTS_MAX ? j->n - k : TDOT_READ_POINTS_MAX;
             size_t got = conn->read_points(conn, dev, j->pts + k, m, j->out + k, j->rc + k);
+            job_stamp(j);
             if (got > m)
                 got = m;
             double ms = tdot_now_ms();
@@ -2183,6 +2212,7 @@ static void run_job(pool_t *p, job_t *j) {
         double ms = 0;
         for (size_t k = 0; k < j->n; k++) {
             j->rc[k] = conn->read_point(conn, dev, j->pts[k], &j->out[k]);
+            job_stamp(j);
             if (ms == 0)
                 ms = tdot_now_ms();
             j->read_ms[k] = ms;
@@ -2315,8 +2345,10 @@ static bool submit_due(rt_t *rt, size_t index, double now) {
             j->pts[j->n++] = pt;
     }
     rt->busy[index] = true;
+    rt->jobs[index] = j;
     if (!pool_submit(rt->pool, j)) {
         rt->busy[index] = false;
+        rt->jobs[index] = NULL;
         job_free(j);
         return false;
     }
@@ -2342,7 +2374,42 @@ static void finish_job(rt_t *rt, job_t *j) {
     }
     rt->due_at[j->index] = due;
     rt->busy[j->index] = false;
+    rt->jobs[j->index] = NULL;
     job_free(j);
+}
+
+/* Once a tick, from the loop: publish the oldest progress of the jobs in
+ * flight for the stall watchdog, and turn a device whose job has made no
+ * progress for operation_timeout and half again `degraded`, once per job. The
+ * call bound should have ended any call by then; the watchdog restarts the
+ * process at stall_timeout (at least twice operation_timeout), so this comes
+ * first. The device's link is set again when the job returns (finish_pass). */
+static void check_jobs(rt_t *rt) {
+    if (!rt->jobs)
+        return;
+    long long now_ms = (long long)(tdot_mono() * 1000.0);
+    long long limit_ms = (long long)(rt->cfg->operation_timeout_s * 1500.0);
+    long long oldest = 0;
+    for (size_t i = 0; i < rt->cfg->ndevices; i++) {
+        job_t *j = rt->jobs[i];
+        long long stamp = j ? atomic_load(&j->progress_ms) : 0;
+        if (stamp == 0)
+            continue; /* none, or still waiting for a worker */
+        if (oldest == 0 || stamp < oldest)
+            oldest = stamp;
+        if (!j->degraded && limit_ms > 0 && now_ms - stamp > limit_ms) {
+            tdot_device_t *dev = &rt->cfg->devices[i];
+            j->degraded = true;
+            logmsg("error",
+                   "device %s: a read has not returned for %.1fs (operation_timeout "
+                   "%.0fs): the protocol call is stuck",
+                   dev->name, (double)(now_ms - stamp) / 1000.0,
+                   rt->cfg->operation_timeout_s);
+            publish_link(rt, dev, TDOT_LINK_DEGRADED);
+        }
+    }
+    if (rt->progress)
+        atomic_store(&rt->progress->work_ms, oldest);
 }
 
 /* Publish the reads the workers have finished; with `all`, wait until no read
@@ -2404,12 +2471,14 @@ static void rebuild_concurrency(rt_t *rt) {
     tdot_budgets_free(rt->budgets);
     free(rt->busy);
     free(rt->due_at);
+    free(rt->jobs);
     rt->budgets = tdot_budgets_new(rt->cfg, conn_endpoint, rt->conn);
     rt->busy = calloc(rt->cfg->ndevices ? rt->cfg->ndevices : 1, sizeof *rt->busy);
     rt->due_at = calloc(rt->cfg->ndevices ? rt->cfg->ndevices : 1, sizeof *rt->due_at);
+    rt->jobs = calloc(rt->cfg->ndevices ? rt->cfg->ndevices : 1, sizeof *rt->jobs);
     if (rt->pool)
         rt->pool->budgets = rt->budgets;
-    if (!rt->budgets || !rt->busy || !rt->due_at) {
+    if (!rt->budgets || !rt->busy || !rt->due_at || !rt->jobs) {
         logmsg("warn", "out of memory for concurrent reads: devices are read one at a time");
         pool_free(rt->pool);
         rt->pool = NULL;
@@ -2419,6 +2488,8 @@ static void rebuild_concurrency(rt_t *rt) {
         rt->busy = NULL;
         free(rt->due_at);
         rt->due_at = NULL;
+        free(rt->jobs);
+        rt->jobs = NULL;
         return;
     }
     if (!rt->pool) {
@@ -2556,6 +2627,7 @@ static int run_connector(tdot_connector_t *conn, tdot_config_t *cfg,
         beat(&rt);
 
         collect_reads(&rt, false);
+        check_jobs(&rt);
         for (size_t i = 0; i < cfg->ndevices && !stop_requested(ctl); i++) {
             tdot_device_t *dev = &cfg->devices[i];
             /* A read in flight: its result is published when it returns. */
@@ -2649,6 +2721,7 @@ static int run_connector(tdot_connector_t *conn, tdot_config_t *cfg,
     tdot_budgets_free(rt.budgets);
     free(rt.busy);
     free(rt.due_at);
+    free(rt.jobs);
     if (rt.batcher)
         tdot_batcher_flush_all(rt.batcher, publish_measurement, &rt);
     for (size_t i = 0; i < cfg->ndevices; i++)
@@ -2725,6 +2798,12 @@ static int start_thread(pthread_t *thread, void *(*fn)(void *), void *arg) {
     return rc;
 }
 
+long long tdot_runtime_progress_ms(long long beat_ms, long long work_ms) {
+    if (beat_ms == 0)
+        return 0; /* the loop has not started: nothing to measure yet */
+    return work_ms > 0 && work_ms < beat_ms ? work_ms : beat_ms;
+}
+
 double tdot_runtime_stall_idle(long long beat_ms, long long now_ms,
                                double limit_s) {
     if (limit_s <= 0)
@@ -2782,7 +2861,9 @@ static void *watchdog_main(void *arg) {
             for (size_t i = 0; i < wd->n; i++) {
                 progress_t *p = wd->slots[i];
                 double idle_s = tdot_runtime_stall_idle(
-                    atomic_load(&p->beat_ms), now_ms, p->limit_s);
+                    tdot_runtime_progress_ms(atomic_load(&p->beat_ms),
+                                             atomic_load(&p->work_ms)),
+                    now_ms, p->limit_s);
                 if (idle_s < 0)
                     continue;
                 logmsg("error",
@@ -2934,6 +3015,7 @@ static bool worker_start(worker_t *w, watchdog_t *wd) {
     w->cfg = cfg;
     w->conn = conn;
     w->progress.beat_ms = 0;
+    w->progress.work_ms = 0;
     w->progress.limit_s = watchdog_wanted(w->opts) ? cfg->stall_timeout_s : 0;
     w->progress.name = w->path;
     w->ctl.stop = 0;

@@ -209,6 +209,15 @@ cancelled. Both end with the broker publishing the retained last-will health
 `operation_timeout` is raised, so one slow-but-legitimate call cannot cause a
 restart loop.
 
+With concurrent reads the call runs on a worker thread, and the loop keeps
+beating while it skips the busy device. Each read job therefore stamps its own
+progress after every module call, and the watchdog measures from the older of
+the loop's heartbeat and the oldest stamp of a read in flight: a read wedged on
+a worker restarts the process just as one wedged in the loop does. Before that,
+once a read has made no progress for one and a half times `operation_timeout`,
+the device's link turns `degraded` with an error in the log; the link is set
+again from the read's result if it ever returns (`tests/stall_worker.c`).
+
 ## Tests
 
 The C build is held to the same coverage as the Rust one:
