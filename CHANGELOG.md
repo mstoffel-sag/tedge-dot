@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.1.0](https://github.com/thin-edge/tedge-dot/compare/0.0.23...0.1.0) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* the C build refuses configurations it used to load with a mistyped setting (for example log_level = 3 or port = "1883") or with one point id twice in a device's own list, and both builds refuse operation_timeout = "0" and a mqtt port of 0.
+
+### Bug Fixes
+
+* **c:** accept raw (hex) writes in write and write-batch ([358cdc2](https://github.com/thin-edge/tedge-dot/commit/358cdc2eafa0ba6007fe83306d0412b0dd4091de))
+* **c:** accept raw (hex) writes in write and write-batch ([b424572](https://github.com/thin-edge/tedge-dot/commit/b4245728e6bb71a874e0fa661b7f25f38a5c4092))
+* **c:** heartbeat read time and stale values after a reconnect ([72a5d86](https://github.com/thin-edge/tedge-dot/commit/72a5d86c65cd99dd7a1388f19e6f4a68623e8e82))
+* **c:** keep a device's polled points in phase after a lost link ([f7f8acf](https://github.com/thin-edge/tedge-dot/commit/f7f8acf7822c0730cf0ac7aa7bb1f3c252468162))
+* **c:** let the stall watchdog see a read stuck on a worker ([f27ee3f](https://github.com/thin-edge/tedge-dot/commit/f27ee3f01f4a4d980878d05b03b4f8fa11403fcf))
+* **c:** let the stall watchdog see a read stuck on a worker ([6789b2b](https://github.com/thin-edge/tedge-dot/commit/6789b2b7b9806aa65bc76ab24c6c4c0ef8162126))
+* load configurations alike in the C and Rust runtimes ([32a3b13](https://github.com/thin-edge/tedge-dot/commit/32a3b13b7d2a1fd7d11c6e4262eee06e74300206))
+* load configurations alike in the C and Rust runtimes ([1ec6a6f](https://github.com/thin-edge/tedge-dot/commit/1ec6a6f79a5baa482686acb8311b3d210c2cfd46)), closes [#171](https://github.com/thin-edge/tedge-dot/issues/171)
+* no reconnect for a bad pass while push delivery is live ([1b9ecec](https://github.com/thin-edge/tedge-dot/commit/1b9ecec963957034c700752f033cc77f73d47221))
+* one link-status model for a lost connection in C and Rust ([5bf4d43](https://github.com/thin-edge/tedge-dot/commit/5bf4d43f6577cde647837cf5cf20538595bf8094))
+* one link-status model for a lost connection in C and Rust ([f173648](https://github.com/thin-edge/tedge-dot/commit/f173648a44f8ff167bdb7b43be6c9d487a2e66a7)), closes [#165](https://github.com/thin-edge/tedge-dot/issues/165)
+* one read time per poll pass in C, and align command handling ([bbc0580](https://github.com/thin-edge/tedge-dot/commit/bbc0580bfa7d310c3061f7eb0e31c0e33c77bb96))
+* one read time per poll pass in C, and align command handling ([74a42ea](https://github.com/thin-edge/tedge-dot/commit/74a42eaf8d73a16614b96ad6b3c439a49213612a))
+* **rust:** keep heartbeat reads and reconnects in line with the contract ([b723005](https://github.com/thin-edge/tedge-dot/commit/b723005f633bd746b3ff1ad04da5794c81f251f9))
+* **rust:** run heartbeat reads before starting the tick's polls ([b28d8c7](https://github.com/thin-edge/tedge-dot/commit/b28d8c7f081e180c1537c90fd03c6e2e848e2e59))
+
 ## [0.0.23](https://github.com/thin-edge/tedge-dot/compare/0.0.22...0.0.23) (2026-12-09)
 
 
