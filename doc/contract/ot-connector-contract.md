@@ -1089,6 +1089,14 @@ The requester publishes the `init` message; the connector transitions it through
 remaining states on the **same topic** (retained). A clearing (empty retained) message ends
 the command lifecycle.
 
+A request the connector refuses before acting on it goes straight from `init` to `failed`, with
+no `executing`: a verb the connector does not support (`"reason": "unsupported verb: <verb>"`), or
+a malformed `write-batch` (§6.4). Such a refusal changes nothing on the device, so it does not
+reset the reporting state of §5.3 either.
+
+`reason` is text for people. Its wording may differ between runtimes and releases; a consumer
+MUST NOT parse it or match on more than a short substring.
+
 ### 6.2 The `write` verb (standard)
 
 Request (`status: "init"`):
@@ -1245,6 +1253,12 @@ Request (`status: "init"`):
 Each entry follows the `write` request rules (`value` for typed points, `raw` for raw points). An
 empty `writes` array is rejected (`failed`), so a malformed request cannot succeed without touching
 the device.
+
+The runtime checks the whole batch **before writing anything**: an entry without a `point`, or
+with neither `value` nor `raw`, refuses the batch (`failed`, `"results": []`, no `executing`),
+with a reason naming the entry, for example ``writes[1] has no `point` ``. A batch is never
+half-applied because of a malformed entry; only a write the device or module rejects can stop it
+part way.
 
 A request MAY carry an `origin` object: opaque correlation data the requester attaches. The
 connector MUST NOT interpret it, and MUST echo it verbatim into every transition it publishes
@@ -1422,7 +1436,9 @@ labels live here rather than in the sample envelope.
 - The connector MUST publish a retained service health message to
   `te/device/main/service/<service>/status/health` with at least
   `{"status":"up"|"down","time":"<rfc3339>"}` on startup and on health changes, following
-  the thin-edge service health convention.
+  the thin-edge service health convention. Health is retained at QoS 1. The MQTT last will is
+  the same `down` message; since the broker sends it later, its `time` is when the session
+  started.
 - For each device, the connector SHOULD publish a retained link-status message to
   `te/device/<device>/ot/<protocol>/status/link`:
 

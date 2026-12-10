@@ -459,6 +459,13 @@ add_executable(tedge-dot-stale-reconnect tests/stale_reconnect.c)
 target_link_libraries(tedge-dot-stale-reconnect PRIVATE tedge_dot_sdk)
 add_test(NAME stale-reconnect COMMAND tedge-dot-stale-reconnect)
 
+# Command handling shared with the Rust runtime (#170): write-batch is checked
+# before any write, an unsupported verb fails without executing, transitions
+# and the last will are retained at QoS 1, and the will carries a time.
+add_executable(tedge-dot-commands tests/commands.c)
+target_link_libraries(tedge-dot-commands PRIVATE tedge_dot_sdk)
+add_test(NAME commands COMMAND tedge-dot-commands)
+
 # A read stuck on a worker holds the stall watchdog's progress back and turns
 # its device degraded before the watchdog fires (#169).
 add_executable(tedge-dot-stall-worker tests/stall_worker.c)
