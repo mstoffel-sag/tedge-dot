@@ -242,6 +242,16 @@ typedef struct tdot_device {
     char link_reason[TDOT_REASON_MAX];
     double backoff_s;     /* current reconnect backoff */
     double reconnect_at;  /* monotonic deadline for next reconnect attempt */
+    /* The link model (contract §8.1): a transport failure leaves the device
+     * `degraded` and unpolled until reconnect_at (reconnect_pending); a
+     * reconnect that succeeds clears that but not `recovering`, which only a
+     * healthy read ends -- the read that publishes `connected` and resets the
+     * backoff. */
+    bool reconnect_pending;
+    bool recovering;
+    /* A dead push subscription on a device that also has polled points is
+     * re-armed at this monotonic time (0: none due) while its polls go on. */
+    double resubscribe_at;
     /* Which points a pass of the main loop visits (schedule.h), rebuilt by the
      * runtime whenever a point's push state changes. NULL lists: walk every
      * point. */

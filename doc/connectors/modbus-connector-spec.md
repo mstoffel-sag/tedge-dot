@@ -218,8 +218,9 @@ For `cmd/write/<id>` with `status: "init"`:
 
 ## 7. Status
 
-- Publish `te/device/<device>/ot/modbus/status/link` retained: `connected` once a device
-  responds, `disconnected` on transport loss, `degraded` if some reads fail persistently.
+- Publish `te/device/<device>/ot/modbus/status/link` retained, following the contract's link
+  model (§8): `connected` once a device responds, `degraded` on transport loss or when a whole
+  poll pass fails (then reconnect with backoff), `disconnected` when a connect attempt fails.
 - Publish service health on `te/device/main/service/<service>/status/health` (`<service>` is
   `[connector] service_name`, default `tedge-dot-modbus`).
 

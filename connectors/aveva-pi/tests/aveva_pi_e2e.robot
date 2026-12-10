@@ -435,8 +435,8 @@ Wait For Link
     ...    timeout=${timeout}    since=${since}
 
 Wait For Link Lost
-    [Documentation]    `degraded`, or `disconnected` (the C runtime's state for a failed read, and
-    ...    either runtime's once a reconnect attempt fails).
+    [Documentation]    `degraded` (a failed read), or `disconnected` once a reconnect attempt
+    ...    fails (contract §8: both runtimes).
     [Arguments]    ${device}    ${timeout}    ${since}
     Wait For Fresh Message With Field    te/device/${device}/ot/${PROTOCOL}/status/link    status    degraded    disconnected
     ...    timeout=${timeout}    since=${since}

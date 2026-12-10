@@ -1455,6 +1455,31 @@ labels live here rather than in the sample envelope.
 
   with `status` ∈ `{"connected","disconnected","degraded"}` and an optional `reason`.
 
+#### Link status on a lost connection
+
+Every implementation follows one model, so the same outage publishes the same statuses and
+samples whichever runtime a gateway runs:
+
+1. **A transport failure** (a read, heartbeat read or push check that fails at the transport,
+   or a poll pass in which every point comes back `bad`) takes a `connected` device to
+   `degraded`, and puts it on the reconnect schedule: first after 1 s, doubling to 60 s.
+   `disconnected` means only that a connect or reconnect attempt failed.
+2. **While a reconnect is pending** the device is not polled and gets no heartbeat reads: its
+   transport is what failed. Its due points are read once the reconnect succeeds.
+3. **Bad samples:** a read that failed at the transport still publishes its points `bad`
+   (§5.1). After a link lost part-way through a pass, the points not yet read publish nothing.
+4. **After a reconnect** the device stays `degraded` until a healthy read (one good sample, or
+   for a push-only device a live subscription). That read publishes `connected` and resets the
+   backoff. A reconnect whose next read fails again waits for the next attempt, a doubled
+   backoff later, so a device whose connects succeed while its reads fail stays `degraded`
+   instead of flapping.
+5. **A dead subscription** on a device that also has polled points does not change the link,
+   which the polls judge: the device keeps being polled and is re-subscribed. A push-only
+   device's link is judged by its subscription, as rule 1 says.
+
+The C and Rust runtimes pin this with the same sequence (impl/c/tests/link_model.c,
+impl/rust/crates/ot-conformance/tests/link_model.rs).
+
 ### 8.1 Liveness
 
 A connector that *hangs* is worse than one that fails: a protocol call which never returns
@@ -1464,7 +1489,7 @@ therefore bounded on two levels, both configured in `[connector]`:
 
 | Setting | Default | Effect |
 | --- | --- | --- |
-| `operation_timeout` | `30s` | Upper bound on one protocol-module call (read batch, write, connect, subscribe). Exceeding it is reported as an ordinary transport error, so the existing `degraded` link and reconnect-with-backoff handling applies. |
+| `operation_timeout` | `30s` | Upper bound on one protocol-module call (read batch, write, connect, subscribe). Exceeding it is reported as an ordinary transport error, so the `degraded` link and reconnect-with-backoff handling of §8 applies. |
 | `stall_timeout` | `120s` | How long the loop may make no progress before the connector is considered wedged, cancelled and restarted. The MQTT last will then marks the service `down`, so the outage is visible. Must exceed `operation_timeout`; `0` disables it. |
 
 A connector SHOULD additionally bound its own protocol requests (the Modbus module's

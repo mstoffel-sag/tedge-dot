@@ -97,7 +97,7 @@ int main(void) {
     long long t = mono_ns();
     const long long second = 1000000000LL;
 
-    connect_device(&rt, dev);
+    connect_device(&rt, dev, true);
     read_value(&rt, dev, pt, 1);
     measurements = 0;
     tdot_batcher_due(rt.batcher, t += 2 * second, tdot_now_ms(), publish_measurement, &rt);
@@ -106,9 +106,13 @@ int main(void) {
           last_measurement);
 
     /* The link drops and comes back; nothing has been read since. */
-    mark_transport_down(&rt, dev);
-    connect_device(&rt, dev);
-    CHECK(dev->link == TDOT_LINK_CONNECTED, "the device reconnected");
+    link_lost(&rt, dev);
+    CHECK(dev->link == TDOT_LINK_DEGRADED && dev->reconnect_pending,
+          "a lost link is degraded and waits for its reconnect");
+    connect_device(&rt, dev, false);
+    /* §8.1: the reconnect alone does not make it `connected`. */
+    CHECK(!dev->reconnect_pending && dev->link == TDOT_LINK_DEGRADED,
+          "the device reconnected and waits for a healthy read");
     measurements = 0;
     tdot_batcher_due(rt.batcher, t += 2 * second, tdot_now_ms(), publish_measurement, &rt);
     CHECK(measurements == 0,
@@ -116,8 +120,13 @@ int main(void) {
           "%d measurement(s), last %s",
           measurements, last_measurement);
 
-    /* The first good reading vouches for the device again. */
+    /* The first good reading vouches for the device again: its pass ends
+     * healthy, which publishes `connected`. */
     read_value(&rt, dev, pt, 2);
+    poll_pass_t pass = {.polled = 1};
+    finish_pass(&rt, dev, &pass, 1, tdot_mono());
+    CHECK(dev->link == TDOT_LINK_CONNECTED && !dev->recovering && dev->backoff_s == 0,
+          "a healthy read after the reconnect connects the device");
     measurements = 0;
     tdot_batcher_due(rt.batcher, t += 2 * second, tdot_now_ms(), publish_measurement, &rt);
     CHECK(measurements == 1 && strstr(last_measurement, "\"a\":2"),
