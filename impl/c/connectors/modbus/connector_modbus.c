@@ -405,6 +405,48 @@ static int write_point(tdot_connector_t *self, tdot_device_t *dev,
     return 0;
 }
 
+/* A raw write (contract §6.2), as the Rust module's write_point takes `raw`:
+ * a coil is on when the first byte is non-zero; holding registers get the
+ * bytes as big-endian register pairs, the last padded with a zero byte. */
+static int write_raw(tdot_connector_t *self, tdot_device_t *dev, tdot_point_t *pt,
+                     const uint8_t *bytes, size_t len, char *err, size_t errlen) {
+    (void)self, (void)pt;
+    mb_device_t *mb = dev->proto;
+    mb_point_t *mp = pt->proto;
+    if (!mb->ctx) {
+        snprintf(err, errlen, "device not connected");
+        return -1;
+    }
+    int rc;
+    if (mp->table == TABLE_COIL) {
+        rc = modbus_write_bit(mb->ctx, mp->address, bytes[0] != 0);
+    } else if (mp->table == TABLE_HOLDING) {
+        uint16_t regs[(TDOT_RAW_MAX + 1) / 2];
+        uint16_t n = (uint16_t)((len + 1) / 2);
+        if (n > MODBUS_MAX_WRITE_REGISTERS) {
+            snprintf(err, errlen, "raw is %zu bytes; one write takes at most %d registers",
+                     len, MODBUS_MAX_WRITE_REGISTERS);
+            return -1;
+        }
+        for (uint16_t i = 0; i < n; i++) {
+            uint8_t lo = (size_t)i * 2 + 1 < len ? bytes[i * 2 + 1] : 0;
+            regs[i] = (uint16_t)((bytes[i * 2] << 8) | lo);
+        }
+        rc = (n == 1) ? modbus_write_register(mb->ctx, mp->address, regs[0])
+                      : modbus_write_registers(mb->ctx, mp->address, n, regs);
+    } else {
+        snprintf(err, errlen, "table is read-only");
+        return -1;
+    }
+    if (rc < 0) {
+        snprintf(err, errlen, "modbus %s: %s",
+                 is_modbus_exception(errno) ? "exception" : "error",
+                 modbus_strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
 /* Device descriptor for the link status `info` (mirrors device_descriptor() in
  * impl/rust/crates/connector-modbus/src/lib.rs, field for field, so the c8y_ModbusDevice
  * twin fragment the registration flow builds from it is the same in both
@@ -490,6 +532,7 @@ tdot_connector_t *tdot_connector_modbus_new(void) {
     c->concurrent_reads = true;
     c->endpoint = endpoint;
     c->write_point = write_point;
+    c->write_raw = write_raw;
     c->disconnect_device = disconnect_device;
     c->device_info = device_info;
     c->destroy = destroy;

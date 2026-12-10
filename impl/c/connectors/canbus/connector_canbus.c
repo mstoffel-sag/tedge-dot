@@ -456,6 +456,9 @@ static int read_point(tdot_connector_t *self, tdot_device_t *dev,
     return 0;
 }
 
+static int send_frame(cb_device_t *cb, cb_point_t *cp, const uint8_t *raw, size_t raw_len,
+                      uint64_t bits, char *err, size_t errlen);
+
 static int write_point(tdot_connector_t *self, tdot_device_t *dev,
                        tdot_point_t *pt, const tdot_value_t *value, char *err,
                        size_t errlen) {
@@ -485,14 +488,42 @@ static int write_point(tdot_connector_t *self, tdot_device_t *dev,
         return -1;
     }
     bits &= bit_mask(cp->bit_len);
+    return send_frame(cb, cp, NULL, 0, bits, err, errlen);
+}
 
-    /* Read-modify-write on the last seen frame (zeros if never seen). */
+/* A raw write (contract §6.2), as in the Rust module: the bytes replace the
+ * start of the point's frame payload (the rest is the last frame seen, or
+ * zeros), at most a classic frame's 8. */
+static int write_raw(tdot_connector_t *self, tdot_device_t *dev, tdot_point_t *pt,
+                     const uint8_t *bytes, size_t len, char *err, size_t errlen) {
+    (void)self;
+    cb_device_t *cb = dev->proto;
+    cb_point_t *cp = pt->proto;
+    if (cb->fd < 0) {
+        snprintf(err, errlen, "device not connected");
+        return -1;
+    }
+    if (len > CB_PAYLOAD_LEN) {
+        snprintf(err, errlen, "raw payload %zu bytes exceeds classic CAN max %d", len,
+                 CB_PAYLOAD_LEN);
+        return -1;
+    }
+    return send_frame(cb, cp, bytes, len, 0, err, errlen);
+}
+
+/* Send the point's frame: the last one seen (zeros if never seen) with either
+ * `raw` copied over its start or, without raw, the signal set to `bits`. */
+static int send_frame(cb_device_t *cb, cb_point_t *cp, const uint8_t *raw, size_t raw_len,
+                      uint64_t bits, char *err, size_t errlen) {
     struct can_frame fr;
     memset(&fr, 0, sizeof fr);
     cb_frame_t *cached = cache_find(cb, cp->can_id);
     if (cached && cached->seen)
         memcpy(fr.data, cached->data, CB_PAYLOAD_LEN);
-    encode_signal(cp, fr.data, bits);
+    if (raw)
+        memcpy(fr.data, raw, raw_len);
+    else
+        encode_signal(cp, fr.data, bits);
 
     fr.can_id = cp->can_id | (cp->extended ? CAN_EFF_FLAG : 0);
     fr.can_dlc = (uint8_t)(cp->dlc > CB_PAYLOAD_LEN ? CB_PAYLOAD_LEN
@@ -537,6 +568,7 @@ tdot_connector_t *tdot_connector_canbus_new(void) {
     c->read_point = read_point;
     c->endpoint = endpoint;
     c->write_point = write_point;
+    c->write_raw = write_raw;
     c->disconnect_device = disconnect_device;
     c->destroy = destroy;
     return c;

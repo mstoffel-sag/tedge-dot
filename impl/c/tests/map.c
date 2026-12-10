@@ -246,6 +246,17 @@ static int rec_write(tdot_connector_t *self, tdot_device_t *dev, tdot_point_t *p
     return 0;
 }
 
+static char g_written_raw[2 * TDOT_RAW_MAX + 1];
+
+static int rec_write_raw(tdot_connector_t *self, tdot_device_t *dev, tdot_point_t *pt,
+                         const uint8_t *bytes, size_t len, char *err, size_t errlen) {
+    (void)self, (void)dev, (void)pt, (void)err, (void)errlen;
+    for (size_t i = 0; i < len; i++)
+        snprintf(g_written_raw + 2 * i, 3, "%02x", bytes[i]);
+    g_writes++;
+    return 0;
+}
+
 static tdot_config_t *load_text(const char *body, char *err, size_t errlen) {
     char tmpl[] = "/tmp/tdot-map-XXXXXX";
     char *dir = mkdtemp(tmpl);
@@ -272,8 +283,6 @@ static void run_writes(const cJSON *vectors) {
     const cJSON *v;
     cJSON_ArrayForEach(v, cJSON_GetObjectItem(vectors, "write")) {
         const char *name = cJSON_GetObjectItem(v, "name")->valuestring;
-        if (cJSON_GetObjectItem(v, "raw"))
-            continue; /* the C runtime has no raw (hex) writes */
         char text[8192];
         size_t o = (size_t)snprintf(text, sizeof text,
                                     HEADER "  [[device.point]]\n  id = \"p\"\n"
@@ -296,6 +305,19 @@ static void run_writes(const cJSON *vectors) {
         }
         tdot_device_t *dev = &cfg->devices[0];
         tdot_point_t *pt = tdot_device_point(dev, "p");
+        const cJSON *raw = cJSON_GetObjectItem(v, "raw");
+        if (cJSON_IsString(raw)) {
+            /* Raw bytes are written verbatim: no map, no transform. */
+            tdot_connector_t conn = {.protocol = "rec", .write_point = rec_write,
+                                     .write_raw = rec_write_raw};
+            g_written_raw[0] = '\0';
+            int rc = tdot_connector_write_raw(&conn, dev, pt, raw->valuestring, err, sizeof err);
+            const char *want = cJSON_GetObjectItem(v, "device_raw")->valuestring;
+            CHECK(rc == 0 && !strcmp(g_written_raw, want), "%s: rc %d err '%s', wrote '%s'",
+                  name, rc, err, g_written_raw);
+            tdot_config_free(cfg);
+            continue;
+        }
         tdot_value_t in;
         memset(&in, 0, sizeof in);
         const cJSON *jv = cJSON_GetObjectItem(v, "value");

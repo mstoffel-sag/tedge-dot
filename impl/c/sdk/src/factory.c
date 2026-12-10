@@ -1,4 +1,5 @@
 #include "tedge_dot/connector.h"
+#include "tedge_dot/decode.h"
 #include "tedge_dot/map.h"
 
 #include <math.h>
@@ -99,4 +100,33 @@ int tdot_connector_write(tdot_connector_t *conn, tdot_device_t *dev,
     if (write_value(pt, &unmapped, &raw, err, errlen) != 0)
         return -1;
     return conn->write_point(conn, dev, pt, &raw, err, errlen);
+}
+
+int tdot_connector_write_raw(tdot_connector_t *conn, tdot_device_t *dev,
+                             tdot_point_t *pt, const char *hex, char *err,
+                             size_t errlen) {
+    if (!conn->write_raw) {
+        snprintf(err, errlen, "the %s connector cannot write raw bytes", conn->protocol);
+        return -1;
+    }
+    /* The length first, so "too long" is not reported as "not hex". */
+    size_t digits = 0;
+    for (const char *p = hex; *p; p++)
+        if (*p != ' ' && *p != '\t')
+            digits++;
+    if (digits == 0) {
+        snprintf(err, errlen, "raw is empty");
+        return -1;
+    }
+    if (digits > 2 * (size_t)TDOT_RAW_MAX) {
+        snprintf(err, errlen, "raw is longer than %d bytes", TDOT_RAW_MAX);
+        return -1;
+    }
+    uint8_t bytes[TDOT_RAW_MAX];
+    int n = tdot_hex_parse(hex, bytes, sizeof bytes);
+    if (n <= 0) {
+        snprintf(err, errlen, "raw is not hex (an even number of hex digits): %s", hex);
+        return -1;
+    }
+    return conn->write_raw(conn, dev, pt, bytes, (size_t)n, err, errlen);
 }
