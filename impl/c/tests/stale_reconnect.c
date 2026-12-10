@@ -133,6 +133,21 @@ int main(void) {
           "a fresh reading after the reconnect is sampled: %d measurement(s), last %s",
           measurements, last_measurement);
 
+    /* A pass of only bad samples beside live push delivery (a polled node
+     * that does not exist next to subscribed ones): `degraded`, but no
+     * reconnect, which would tear the push delivery down (§8). Without push
+     * it counts as a transport failure. */
+    dev->npushed = 1;
+    poll_pass_t all_bad = {.polled = 1, .bad = 1};
+    finish_pass(&rt, dev, &all_bad, 1, tdot_mono());
+    CHECK(dev->link == TDOT_LINK_DEGRADED && !dev->reconnect_pending,
+          "bad samples beside live push degrade the link without a reconnect");
+    dev->npushed = 0;
+    finish_pass(&rt, dev, &(poll_pass_t){.polled = 1}, 1, tdot_mono());
+    finish_pass(&rt, dev, &all_bad, 1, tdot_mono());
+    CHECK(dev->link == TDOT_LINK_DEGRADED && dev->reconnect_pending,
+          "bad samples alone count as a transport failure");
+
     tdot_batcher_free(rt.batcher);
     tdot_config_free(cfg);
     if (failures) {

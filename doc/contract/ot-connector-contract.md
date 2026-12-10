@@ -1460,10 +1460,13 @@ labels live here rather than in the sample envelope.
 Every implementation follows one model, so the same outage publishes the same statuses and
 samples whichever runtime a gateway runs:
 
-1. **A transport failure** (a read, heartbeat read or push check that fails at the transport,
-   or a poll pass in which every point comes back `bad`) takes a `connected` device to
-   `degraded`, and puts it on the reconnect schedule: first after 1 s, doubling to 60 s.
-   `disconnected` means only that a connect or reconnect attempt failed.
+1. **A transport failure** (a read, heartbeat read or push check that fails at the transport)
+   takes a `connected` device to `degraded`, and puts it on the reconnect schedule: first after
+   1 s, doubling to 60 s. `disconnected` means only that a connect or reconnect attempt failed.
+   A poll pass in which every point comes back `bad` counts as a transport failure too (some
+   modules report a dead transport that way), unless the device has live push delivery: that
+   shows the transport works, and a reconnect would only tear it down. Such a device is
+   `degraded` and nothing more.
 2. **While a reconnect is pending** the device is not polled and gets no heartbeat reads: its
    transport is what failed. Its due points are read once the reconnect succeeds.
 3. **Bad samples:** a read that failed at the transport still publishes its points `bad`

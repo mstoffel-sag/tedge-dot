@@ -2499,13 +2499,18 @@ static void finish_pass(rt_t *rt, tdot_device_t *dev, const poll_pass_t *pass, s
     }
     if (pass->polled == 0)
         return;
-    /* Any good reading is a healthy read (§8.1); a whole pass of bad samples
-     * speaks against the device as a transport failure does, as in Rust:
-     * `degraded`, then a reconnect on the backoff schedule. */
+    /* Any good reading is a healthy read (§8). A whole pass of bad samples
+     * speaks against the transport as a failure does, as in Rust -- some
+     * modules report a dead transport that way -- unless push delivery is
+     * live on the device: that proves the transport works, and a reconnect
+     * would only tear it down (a polled node that does not exist beside
+     * subscribed ones). Then the device is `degraded` and nothing more. */
     if (pass->bad < pass->polled)
         link_healthy(rt, dev);
-    else
+    else if (dev->npushed == 0)
         link_lost(rt, dev);
+    else if (dev->link == TDOT_LINK_CONNECTED)
+        publish_link(rt, dev, TDOT_LINK_DEGRADED);
 }
 
 /* Run one connector to completion. Assumes the mosquitto library is already

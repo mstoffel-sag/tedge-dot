@@ -332,6 +332,16 @@ fn read_failed(reconnects: &mut HashMap<String, ReconnectEntry>, device: &str) {
         .pending = true;
 }
 
+/// Whether `device` has points delivered by push: a live subscription, which shows its transport
+/// works whatever its polled points read.
+fn pushing(config: &ConnectorConfig, subscribed: &HashSet<(usize, String)>, device: &str) -> bool {
+    config
+        .devices
+        .iter()
+        .position(|d| d.name == device)
+        .is_some_and(|index| subscribed.iter().any(|(i, _)| *i == index))
+}
+
 /// The devices not to read this tick: those waiting for a reconnect (§8.1).
 fn awaiting_reconnect(
     config: &ConnectorConfig,
@@ -1196,9 +1206,13 @@ async fn on_poll_result(
             if polled {
                 links.note_poll(client, &device, healthy, reason, config).await;
                 publisher.set_stale(&device, !healthy);
+                // A whole batch of bad samples speaks against the transport (some modules
+                // report a dead one that way), unless push delivery is live on the device: that
+                // proves the transport works, and a reconnect would only tear it down (§8). Then
+                // the device is `degraded` (note_poll) and nothing more.
                 if healthy {
                     reconnects.remove(&device);
-                } else {
+                } else if !pushing(config, subscribed, &device) {
                     read_failed(reconnects, &device);
                 }
             }
@@ -1299,9 +1313,10 @@ pub async fn run_stdout_until(
                             if !samples.is_empty() {
                                 let healthy =
                                     samples.iter().any(|s| s.quality != crate::model::Quality::Bad);
+                                // As in the MQTT runtime: no reconnect while push is live.
                                 if healthy {
                                     reconnects.remove(&device);
-                                } else {
+                                } else if !pushing(&config, &subscribed, &device) {
                                     read_failed(&mut reconnects, &device);
                                 }
                             }
