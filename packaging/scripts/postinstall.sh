@@ -6,7 +6,9 @@ systemctl_available() {
     [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1
 }
 
-tedge refresh-bridges || true
+# No `tedge refresh-bridges` here: the package changes no bridge config, and the mosquitto restart
+# it causes can hit tedge-mapper-c8y while it subscribes to the flows dpkg has just unpacked, leaving
+# them without subscriptions (#181). The mapper loads new flows without a restart.
 
 # The measurement-series alarm and event moved out of ot-alarm and ot-event into flows of their
 # own, ot-alarm-series and ot-event-series, which subscribe to every measurement and so ship
