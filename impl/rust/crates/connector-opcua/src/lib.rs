@@ -694,6 +694,8 @@ impl Connector for OpcuaConnector {
             };
 
             let mut points = HashMap::new();
+            // Points that name a namespace above 0 and have no table to translate it through.
+            let mut untabled: Vec<&str> = Vec::new();
             for p in &d.points {
                 let addr: NodeAddress = serde_json::from_value(p.address.clone()).map_err(|e| {
                     ConfigError::Invalid(format!("point '{}' address: {e}", p.id))
@@ -706,6 +708,12 @@ impl Connector for OpcuaConnector {
                             let gap = if e.starts_with(':') { "" } else { " " };
                             ConfigError::Invalid(format!("point '{}'{gap}{e}", p.id))
                         })?;
+                    let object_ns = addr.object_id.as_deref().and_then(|t| NodeId::from_str(t).ok());
+                    if point.table.is_none()
+                        && (point.node_id.namespace != 0 || object_ns.is_some_and(|o| o.namespace != 0))
+                    {
+                        untabled.push(&p.id);
+                    }
                     points.insert(p.id.clone(), point);
                     continue;
                 }
@@ -743,7 +751,13 @@ impl Connector for OpcuaConnector {
                             .map_err(|e| ConfigError::Invalid(format!("point '{}': {e}", p.id)))?;
                         Some(table)
                     }
-                    _ => None,
+                    Some(_) => None,
+                    None => {
+                        if node_id.namespace != 0 {
+                            untabled.push(&p.id);
+                        }
+                        None
+                    }
                 };
                 let mode = p.resolved_mode(d.default_mode);
                 if mode == Mode::Typed && p.datatype.is_none() {
@@ -787,6 +801,9 @@ impl Connector for OpcuaConnector {
                         method: None,
                     },
                 );
+            }
+            if let Some(line) = namespaces::untabled_warning(&d.name, &untabled) {
+                warn!("{line}");
             }
             self.devices
                 .insert(d.name.clone(), DeviceModel { endpoint, security, user_x509, points: Arc::new(points) });

@@ -159,6 +159,30 @@ pub async fn read_array(session: &Session, timeout: Duration) -> Result<Vec<Stri
     }
 }
 
+/// The load-time warning for a device whose points name a namespace other than 0 without a
+/// table to translate it through (spec §3.9 "Points without a table"). Such a point reads the
+/// configured index as it is, so a server that numbers its namespaces differently makes it read
+/// another node, or none. One line per device, naming at most five points; `None` when every
+/// point is covered.
+pub fn untabled_warning(device: &str, points: &[&str]) -> Option<String> {
+    const SHOWN: usize = 5;
+    if points.is_empty() {
+        return None;
+    }
+    let shown = &points[..points.len().min(SHOWN)];
+    let mut names = shown.iter().map(|p| format!("'{p}'")).collect::<Vec<_>>().join(", ");
+    if points.len() > SHOWN {
+        names.push_str(&format!(" and {} more", points.len() - SHOWN));
+    }
+    let (noun, verb, them) =
+        if points.len() == 1 { ("point", "addresses", "it") } else { ("points", "address", "them") };
+    Some(format!(
+        "device '{device}': {noun} {names} {verb} a namespace index above 0 without a namespace \
+         table, so a server that numbers its namespaces differently makes {them} read another node. \
+         List the server's NamespaceArray in protocol_address.namespaces or [library] namespaces"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,5 +276,14 @@ mod tests {
         assert_eq!(translation.apply(&points, &server).len(), 1);
         assert!(translation.apply(&points, &server).is_empty());
         assert!(!translation.has_failures(["a"].into_iter()));
+    }
+
+    #[test]
+    fn untabled_points_are_named_in_one_line_per_device() {
+        assert_eq!(untabled_warning("plc", &[]), None);
+        let one = untabled_warning("plc", &["temp"]).unwrap();
+        assert!(one.starts_with("device 'plc': point 'temp' addresses a namespace index above 0"), "{one}");
+        let many = untabled_warning("plc", &["a", "b", "c", "d", "e", "f", "g"]).unwrap();
+        assert!(many.starts_with("device 'plc': points 'a', 'b', 'c', 'd', 'e' and 2 more address"), "{many}");
     }
 }

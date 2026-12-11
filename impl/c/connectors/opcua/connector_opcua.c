@@ -933,6 +933,38 @@ static int method_node(const tdot_point_t *pt, const char *key, char *out, size_
 }
 
 /* Parse a call_method point's address: object_id, method_id and inputs. */
+/* The load-time warning for a device whose points name a namespace other than
+ * 0 without a table to translate it through (spec §3.9 "Points without a
+ * table"); the Rust module's namespaces::untabled_warning. One line per
+ * device, naming at most five points. */
+enum { UNTABLED_SHOWN = 5 };
+
+static void note_untabled(const char **ids, size_t *n, const char *id) {
+    if (*n < UNTABLED_SHOWN)
+        ids[*n] = id;
+    (*n)++;
+}
+
+static void warn_untabled(const tdot_device_t *dev, const char *const *ids, size_t n) {
+    enum { SHOWN = UNTABLED_SHOWN };
+    if (n == 0)
+        return;
+    char names[512] = "";
+    size_t len = 0;
+    for (size_t i = 0; i < n && i < SHOWN && len < sizeof names; i++)
+        len += (size_t)snprintf(names + len, sizeof names - len, "%s'%s'", i ? ", " : "", ids[i]);
+    if (n > SHOWN && len < sizeof names)
+        snprintf(names + len, sizeof names - len, " and %zu more", n - SHOWN);
+    bool one = n == 1;
+    fprintf(stderr,
+            "warn  device '%s': %s %s %s a namespace index above 0 without a namespace "
+            "table, so a server that numbers its namespaces differently makes %s read another "
+            "node. List the server's NamespaceArray in protocol_address.namespaces or [library] "
+            "namespaces\n",
+            dev->name, one ? "point" : "points", names, one ? "addresses" : "address",
+            one ? "it" : "them");
+}
+
 static int configure_method(tdot_point_t *pt, toml_array_t *table, char *err, size_t errlen) {
     for (size_t k = 0; k < sizeof VARIABLE_KEYS / sizeof VARIABLE_KEYS[0]; k++)
         if (address_has(pt->address, VARIABLE_KEYS[k])) {
@@ -1158,6 +1190,10 @@ static int configure(tdot_connector_t *self, tdot_config_t *cfg, char *err,
         if (ua->policy != &POLICIES[0])
             any_secure = true;
 
+        /* Points that name a namespace above 0 and have no table: the
+         * first UNTABLED_SHOWN ids, and how many there are. */
+        const char *untabled[UNTABLED_SHOWN];
+        size_t nuntabled = 0;
         for (size_t j = 0; j < dev->npoints; j++) {
             tdot_point_t *pt = &dev->points[j];
             /* A library's table describes the library's addresses; the
@@ -1174,6 +1210,9 @@ static int configure(tdot_connector_t *self, tdot_config_t *cfg, char *err,
             if (pt->access & TDOT_ACCESS_CALL) {
                 if (configure_method(pt, table, err, errlen) != 0)
                     return -1;
+                const ua_point_t *mp = pt->proto;
+                if (!mp->table && (mp->ns != 0 || mp->object_ns != 0))
+                    note_untabled(untabled, &nuntabled, pt->id);
                 continue;
             }
             for (size_t k = 0; k < sizeof METHOD_KEYS / sizeof METHOD_KEYS[0]; k++)
@@ -1224,10 +1263,12 @@ static int configure(tdot_connector_t *self, tdot_config_t *cfg, char *err,
                                  : st->queue_size   ? st->queue_size
                                                     : UA_QUEUE_SIZE_DEFAULT;
             UA_NodeId parsed;
-            if (table && UA_NodeId_parse(&parsed, UA_STRING(up->node_id)) == UA_STATUSCODE_GOOD) {
+            if (UA_NodeId_parse(&parsed, UA_STRING(up->node_id)) == UA_STATUSCODE_GOOD) {
                 up->ns = parsed.namespaceIndex;
                 UA_NodeId_clear(&parsed);
-                if (up->ns != 0) {
+                if (up->ns != 0 && !table)
+                    note_untabled(untabled, &nuntabled, pt->id);
+                if (up->ns != 0 && table) {
                     int entries = toml_array_nelem(table);
                     if (up->ns >= entries) {
                         snprintf(err, errlen,
@@ -1251,6 +1292,7 @@ static int configure(tdot_connector_t *self, tdot_config_t *cfg, char *err,
             pt->addr_json = cJSON_PrintUnformatted(addr);
             cJSON_Delete(addr);
         }
+        warn_untabled(dev, untabled, nuntabled);
     }
 
     /* Only a configuration with a secured device needs (and may create) a

@@ -356,6 +356,19 @@ Rules:
 - `ns=0` (and an id without `ns=`) is never translated.
 - **Without a table nothing changes**: the index is the server's, and no namespace is read.
 
+**Points without a table.** A point whose node id (for a method, `object_id` or `method_id`)
+names a namespace above 0 and that has no table is read at the configured index, so a
+renumbering makes it read another node. At configuration load both builds log one `warn` line
+per device that has such points, naming at most five of them; it is not an error, and the
+points work as configured:
+
+```
+device 'plc-7': points 'boiler_temp', 'flow' address a namespace index above 0 without a namespace table, so a server that numbers its namespaces differently makes them read another node. List the server's NamespaceArray in protocol_address.namespaces or [library] namespaces
+```
+
+With more than five, the list ends `and <n> more`; with one, it reads `point '<id>' addresses`
+and `makes it read`.
+
 **Translation.** After every session activation (first connect and every reconnect), before the
 device's first read, write or monitored item, the connector reads `NamespaceArray` once and
 translates each point that has a table: index → URI in the table → the index of that URI on the

@@ -18,6 +18,10 @@ protocol    = "opcua"
 type        = "opcua-demo-sim"
 description = "Demo OPC UA server (opcua-sim in demo/docker-compose.yaml)"
 version     = "1"
+# The server's NamespaceArray when these node ids were written, in index order (RFC 0006, OPC UA
+# connector spec §3.9). The connector translates `ns=2` through it to whatever index the server
+# gives urn:tedge:opcua-sim, so the library stays valid on an instance that numbers it differently.
+namespaces  = ["http://opcfoundation.org/UA/", "urn:freeopcua:python:server", "urn:tedge:opcua-sim"]
 
 [[point]]
 id          = "temperature"

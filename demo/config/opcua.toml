@@ -102,6 +102,12 @@ points_from      = ["demo-sim"]
   #   [[device.point]]
   #   id   = "temperature"
   #   name = "A label of my own"
+  #
+  # The library carries its own namespace table. Points of the device's own that use
+  # `ns=1` or above need one on the device, listing the server's NamespaceArray as it
+  # was when you copied the node ids (RFC 0006), e.g. in protocol_address:
+  #
+  #   namespaces = ["http://opcfoundation.org/UA/", "urn:freeopcua:python:server", "urn:tedge:opcua-sim"]
 
 # The secured simulator (see the header). The connector generates its own certificate in
 # /var/lib/tedge-dot/opcua/pki on first start.
