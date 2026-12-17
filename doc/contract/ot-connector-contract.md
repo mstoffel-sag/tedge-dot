@@ -16,13 +16,13 @@ build on.
 The keywords **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, and **MAY** are used as in
 RFC 2119.
 
-> **This contract is protocol-agnostic.** Nothing in it is specific to Modbus, CAN, BACnet,
-> OPC-UA, or any other protocol. Exactly three configuration objects are left opaque for a
-> protocol to define — `connection`, `device.protocol_address`, and `point.address` (§3.2) —
-> and everything else (topics, sample envelope, datatypes, commands, capabilities, status) is
-> identical across protocols. Throughout this document **Modbus is used only as a running
-> example** to make the abstract structure concrete; wherever you see Modbus terms such as
-> *register*, *coil*, or *unit id*, read them as "this protocol's equivalent."
+> **This contract is protocol-agnostic.** A protocol defines only the shape of three configuration
+> objects: `connection`, `device.protocol_address` and `point.address` (§3.2). Modbus is used
+> throughout as a running example; read *register*, *coil* or *unit id* as "this protocol's
+> equivalent".
+
+This document holds the rules. How to use a feature is in the guides it links to, and why it works
+that way is in the [RFCs](../rfc/).
 
 ---
 
@@ -79,12 +79,9 @@ Notes:
 
 ## 3. Configuration model
 
-Configuration is TOML. The top level is split into a **connector** section, a **connection**
-section (protocol-specific), and a list of **devices**, each with a list of **points**. The
-structure below is **protocol-neutral**: only the three objects marked *protocol-specific*
-(`connection`, `device.protocol_address`, `point.address`) change shape from one protocol to
-the next (see §3.2). Everything else is identical for Modbus, CAN, BACnet, OPC-UA, and any
-future protocol.
+Configuration is TOML: a **connector** section, a **connection** section, and a list of
+**devices**, each with a list of **points**. Only the objects marked *protocol-specific* change
+shape from one protocol to the next (§3.2).
 
 ```toml
 # /etc/tedge/plugins/ot/<protocol>.toml   (protocol-neutral skeleton)
@@ -150,36 +147,7 @@ meta          = { registration = { device_marker = false } }  # optional, free-f
   enabled  = true               # optional; false keeps the definition but leaves the point out (§3.3)
 ```
 
-> **Example (Modbus).** To make the skeleton concrete, here are the same fields populated for
-> a Modbus device. Only the three protocol-specific objects differ from the skeleton; a CAN or
-> OPC-UA example would fill in those same three slots differently while keeping every other
-> field identical.
->
-> ```toml
-> [connector]
-> protocol      = "modbus"
-> poll_interval = "2s"
->
-> [connection]
-> serial = { baudrate = 9600, parity = "N", stopbits = 2, databits = 8 }  # RTU defaults
->
-> [[device]]
-> name     = "plc-1"
-> protocol_address = { transport = "tcp", host = "192.168.0.10", port = 502, unit_id = 1 }
-> default_mode = "typed"
->
->   [[device.point]]
->   id       = "boiler_temp"
->   mode     = "typed"
->   datatype = "float32"
->   address  = { table = "holding", address = 7, count = 2 }
->
->   [[device.point]]
->   id       = "run_command"
->   mode     = "raw"
->   access   = "read_write"
->   address  = { table = "coil", address = 0, count = 1 }
-> ```
+The [connector specs](../connectors/) have complete examples.
 
 **Reloading.** The long-running service applies changed configuration without a restart: on SIGHUP,
 and on its own when a config file or a point library it references changes. Changes are polled
@@ -197,20 +165,20 @@ keeping the configuration it has when the file cannot be used.
 | `datatype` | string | when `typed` | One of §4's primitive types. |
 | `endianness` | `"big"` \| `"little"` | no | Byte order for `typed`; default `"big"`. |
 | `word_order` | `"big"` \| `"little"` | no | Word order for multi-word `typed`; default `"big"`. |
-| `poll_interval` | duration string | no | Overrides device/connector default. |
-| `sampling_interval` | duration string | no | How often the *source* samples the point when it is delivered by push, e.g. an OPC UA monitored item's sampling interval. Overrides the device/connector `sampling_interval`; with none set, the effective `poll_interval` is used. Ignored for a polled point. See *Sampling interval* below. |
+| `poll_interval` | duration string | no | Overrides the device/connector default. |
+| `sampling_interval` | duration string | no | How often the *source* samples a point delivered by push. See *Sampling interval* below. |
 | `access` | `"read"` \| `"write"` \| `"read_write"` \| `"call_method"` | no | Default `"read"`. See *Access* below. |
 | `unit` | string | no | Opaque hint echoed into the sample for flows. |
-| `name` | string | no | Short human-readable label, for wherever a name is displayed instead of the `id` — which is a topic segment and a parameter-set key, so it stays a plain identifier. Feeds a parameter's DTM title (§5.2) and the capability descriptor's `point_labels` (§7). |
-| `description` | string | no | Longer human-readable explanation of the signal. Feeds a parameter's DTM description and `point_labels` (§7). |
-| `transform` | object | no | Per-point linear scale `(value*multiplier*10^decimal_shift/divisor)+offset`; see §4.2. |
-| `map` | object | no | The point's **value map**: state codes to labels, numeric ranges to bands with a catch-all, numeric text to numbers. Applied by the SDK runtime after `transform` on reads and reversed on writes; a later definition replaces it whole. See §4.3. |
-| `report` | object | no | The point's **reporting policy** (report by exception): publish only on change or beyond a deadband, rate-limit, debounce, and a heartbeat. Applied by the SDK runtime, not the module; merged key by key over the device's and `[connector]`'s `report`. See §5.3. |
-| `meta` | object | no | Free-form signal metadata echoed verbatim as `meta` in every sample envelope. Never interpreted by the connector; flows and tooling read it for per-signal behaviour, for naming the point's measurement or, with `meta.measurement = false`, keeping it out of the measurements, for declaring the signal's alarms and events (`meta.alarm`, `meta.event`, read by the `ot-alarm` / `ot-event` flows), and for exposing the point as an operator-editable *parameter* (`meta.parameter`, see §5.2). |
-| `subscribe` | boolean | no | Default `true`. `false` keeps the point on the polling schedule even when the connector supports push delivery. |
-| `grouping` | object | no | The point's **grouping policy** in grouped output: `by` (`"time"`, `"frame"` with a `window`, or `"sample"` with an `every` and an optional `aggregate`). Merged key by key over the device's and `[connector]`'s `grouping`. `batch`, with `group_by` for `by`, is its deprecated name. See §5.5. |
-| `sample` | boolean | no | In grouped output, `true` keeps publishing the point's samples for a consumer other than the flows, and `false` publishes none even when a flow would read them. Unset, the runtime decides. See §5.5. |
-| `enabled` | boolean | no | Default `true`. `false` keeps the definition but leaves the point out of the device (§3.3) — how a site switches off one point of a library it does not own (§3.4). |
+| `name` | string | no | Short human-readable label; the `id` stays an identifier. Feeds a parameter's title (§5.2) and `point_labels` (§7). |
+| `description` | string | no | Longer explanation of the signal. Feeds a parameter's description and `point_labels` (§7). |
+| `transform` | object | no | Linear scale; see §4.2. |
+| `map` | object | no | Value map: codes to labels, ranges to bands, text to numbers; see §4.3. |
+| `report` | object | no | Reporting policy (report by exception); see §5.3. |
+| `meta` | object | no | Free-form signal metadata, echoed verbatim in every sample and not interpreted by the protocol module. Read for the measurement name (`meta.measurement`, or `false` for none, §5.5), alarms and events (`meta.alarm`, `meta.event`) and parameters (`meta.parameter`, §5.2). |
+| `subscribe` | boolean | no | Default `true`. `false` keeps the point polled even when the connector supports push delivery. |
+| `grouping` | object | no | Grouping policy in grouped output; see §5.5. |
+| `sample` | boolean | no | In grouped output, whether the point publishes samples; unset, the runtime decides. See §5.5. |
+| `enabled` | boolean | no | Default `true`. `false` keeps the definition but leaves the point out of the device (§3.3). |
 | `address` | object | yes | **Protocol-specific**; shape defined by the connector spec. |
 
 **Access.** `access` states what the connector may do with the point:
@@ -223,46 +191,29 @@ keeping the configuration it has when the file cannot be used.
 | `"call_method"` | no | no | yes |
 
 A point that cannot be read is never polled, subscribed or read for a heartbeat, so it never
-publishes a sample; a write-only point is still written. A `"call_method"` point is a protocol
-operation rather than a value — an OPC UA method, for instance — and is called with the
-`call-method` verb (§6.6). It is not a value, so it is never a parameter (§5.2) and declares
-none of the value fields (§3.3). Only a connector listing `call-method` in its capability
-descriptor (§7) accepts such points.
+publishes a sample. A `"call_method"` point is a protocol operation, such as an OPC UA method,
+and not a value: it is never a parameter (§5.2) and declares none of the value fields (§3.3).
+Only a connector listing `call-method` in its capability descriptor (§7) accepts such points.
 
-`name` and `description` are **not** echoed in the sample envelope: they are static per point,
-so the connector publishes them once in its retained capability descriptor (§7) instead of on
-every read. `meta.parameter.title` / `meta.parameter.description` override them for a
-parameter's cloud-facing labels, so a point can carry a general-purpose label and still say
-something different in the parameter UI.
+`name` and `description` are published once, in the capability descriptor (§7), and not in
+samples. `meta.parameter.title` and `meta.parameter.description` override them for a parameter.
 
-**Sampling interval.** A point delivered by push (see `subscribe` above, and the
-[SDK](../sdk/connector-sdk.md) on `subscribe`) is not polled, but its
-source may still sample it on a timer and only send changes; an OPC UA server samples each
-monitored item, for example. `sampling_interval` sets that timer. The runtime resolves a pushed
-point's effective sampling interval as the first one set among the point's, its device's and
-`[connector]`'s `sampling_interval`, and otherwise uses the point's effective `poll_interval`
-(so a configuration without the key behaves as before it existed). A `sampling_interval` at any
-level wins over every `poll_interval`. `"0"` asks the source for its fastest rate; it is never a
-default. The value reaches the module as the point's sampling hint (`PointRef::interval`); a
-source without a sampling timer (an SNMP trap, a CAN frame) ignores it, and it never changes the
-polling schedule. To limit how often a point is *published*, use `report.min_interval` (§5.3).
-
-A device MAY inherit these same point fields from a **point library** instead of declaring
-them inline; see §3.4.
+**Sampling interval.** A point delivered by push is not polled, but its source may sample it on a
+timer, as an OPC UA server does for a monitored item. The runtime takes the first
+`sampling_interval` set on the point, its device or `[connector]`, and otherwise the point's
+effective `poll_interval`; a `sampling_interval` at any level wins over every `poll_interval`.
+`"0"` asks the source for its fastest rate and is never a default. The value reaches the module as
+`PointRef::interval`. A source without a sampling timer (an SNMP trap, a CAN frame) ignores it, and
+it never changes the polling schedule. To limit how often a point is *published*, use
+`report.min_interval` (§5.3).
 
 #### The device `type`
 
-`[[device]] type` names the **device type** the instance is one of: what its point list
-describes, as opposed to `protocol_address`, which says where to reach it. It is optional, and
-a device that does not declare one inherits the `type` of the first point library it references
-(§3.4) — a library *is* the point list of one device type, so that is where it is usually
-declared, once, for every instance.
-
-It matters because it names things that outlive the device: the device's **parameter sets**
-(§5.2), whose names are tenant-wide identifiers in the cloud, and the thin-edge entity type a
-registration flow assigns. A connector MUST therefore echo it where a consumer needs it without
-the configuration file: in every sample (§5) and on the link status (§8). Nothing else in the
-runtime interprets it.
+`[[device]] type` names the **device type**: what the device's point list describes, as opposed to
+where to reach it. It is optional; a device without one inherits it from its point libraries
+(§3.4). It names the device's parameter sets (§5.2), which are tenant-wide identifiers in the
+cloud, and the entity type a registration flow assigns. A connector MUST therefore echo it in every
+sample (§5) and on the link status (§8). Nothing else in the runtime interprets it.
 
 ### 3.2 Protocol-specific fields
 
@@ -273,84 +224,79 @@ library's `namespaces` (§3.4) is the one protocol-specific key outside them.
 
 ### 3.3 Validation rules
 
+The rules apply to the **resolved** point, after every `points_from` reference has been merged
+(§3.4), unless they say otherwise. The vectors in [test-vectors/config](test-vectors/config/) pin
+them; every implementation runs them.
+
+**Points and names**
+
 - A point with `mode = "typed"` MUST declare a `datatype`, unless its connector spec says its
-  address implies one (a Modbus coil or discrete input is a `bool`; a PROFIBUS bit field is
-  read as a `bool`, or a number for more than one bit). Every implementation of that connector
-  MUST then accept the point without one.
+  address implies one (a Modbus coil or discrete input is a `bool`; a PROFIBUS bit field is read as a
+  `bool`, or a number for more than one bit). Every implementation of that connector MUST then accept
+  the point without one.
 - A point with `mode = "raw"` MUST NOT be rejected for missing `datatype`; decoding fields
   are ignored.
-- `id` MUST be unique within a device; `name` MUST be unique within a connector, and a
-  connector MUST reject a repeated device name rather than let two definitions publish over
-  each other on one entity's topics. Across the sources a device collects its points from
-  (§3.4) a repeated `id` is an override, not a duplicate; within one of those sources (one
-  point library, or the device's own `[[device.point]]` list) it is an error.
+- `id` MUST be unique within a device. Across the sources a device collects its points from (§3.4)
+  a repeated `id` is an override; within one source (one point library, or the device's own
+  `[[device.point]]` list) it is an error.
+- A device `name` MUST be unique within a connector, and a connector MUST reject a repeated one.
+- A device `type`, where present, MUST be a non-empty string; a blank one MUST be rejected.
+
+**Values**
+
 - A setting of the wrong type is an error, never read as its default: a non-string
   `protocol`, `service_name`, `log_level`, `operation_timeout` or `stall_timeout`, an
   `[mqtt] port` that is not an integer from 1 to 65535, and a `point_library_path` or
-  `points_from` that is not an array. An `operation_timeout` of `"0"` is an error (it would
-  bound nothing). A timeout string that is not a duration only warns and uses the default, so a
-  typo does not take a gateway's connectors offline.
-- The shared vectors in [test-vectors/config](test-vectors/config/) pin these rules; every
-  implementation runs them.
-- The rules above apply to the **resolved** point, after every `points_from` reference has
-  been merged (§3.4).
-- A device `type`, where present, MUST be a non-empty string; a connector MUST reject a blank
-  one rather than treat it as absent, so the same configuration is accepted by every
-  implementation.
-- A device with `enabled = false` is **not loaded**: the connector MUST NOT connect to, poll,
-  describe or answer commands for it, and MUST NOT read anything else about it — its type, its
-  address or its point libraries; only the names of its keys are checked, as for every device
-  (below) — so a configuration can carry a ready-made device switched
-  off, even one whose library is not installed. `enabled` MUST be a boolean when present
-  (default `true`), and a disabled device's `name` still counts towards uniqueness. The
-  definition stays in the file, so `set-config` (§6.3, target `device:<name>`) can switch it
-  on again. A device switched off while the connector runs — by a reload or a restart — is left
-  like a removed one (`remove-device`): it is no longer polled or answered for, but its retained
-  link status (§8) is not cleared.
-- A point with `enabled = false` is **left out of its device**, exactly as if it were not
-  configured: the connector MUST NOT read, subscribe to, write or describe it, and it appears in
-  nothing the connector publishes — samples, the capability descriptor (§7), the link status
-  (§8). The rule applies to the **resolved** point (§3.4): `enabled` is replaced like any other
-  field, so a later definition can switch a point back on, and a bare
-  `{ id = "<point-id>", enabled = false }` switches off a point a library supplies. A disabled
-  point is exempt from the completeness rules (an `address`, a `datatype` when typed), but what
-  it does declare MUST still be valid, and `enabled` MUST be a boolean in every definition that
-  carries it (default `true`).
+  `points_from` that is not an array. An `operation_timeout` of `"0"` is an error. A timeout string
+  that is not a duration only warns and uses the default.
+- A field's value MUST be valid wherever the definition is written (inline, as a patch of a library
+  point, in a library, on a disabled point). An invalid one MUST be rejected at load, naming the
+  point (or device, or `[connector]`) and the field:
+  - `mode`, `datatype`, `endianness`, `word_order`, `access` and `default_mode` spelt exactly as
+    listed;
+  - `poll_interval` a duration, and `unit`, `name` and `description` strings;
+  - `address`, `transform` and `meta` tables, with numbers in `transform` (`decimal_shift` a 32-bit
+    integer);
+  - `subscribe` and `enabled` booleans;
+  - a `map` table of valid shape and output types (§4.3). Its checks against the point's `mode` and
+    `datatype` apply to the resolved point.
 - Duration strings follow the thin-edge convention (`"500ms"`, `"2s"`, `"5m"`): a decimal
-  number and an optional unit — `ms` (whole milliseconds), `s`, `m` or `h`; no unit means
-  seconds — optionally surrounded by whitespace. Signs, exponents and `inf`/`nan` are not
-  durations.
-- A field's value MUST be valid wherever the definition is written — inline, as a patch of a
-  library point, in a point library, on a disabled point — and an invalid one MUST be rejected
-  at load, naming the point (or device, or `[connector]`) and the field: an enumerated field
-  (`mode`, `datatype`, `endianness`, `word_order`, `access`, `default_mode`) spelt exactly as
-  listed, a `poll_interval` that is a duration, `unit`/`name`/`description` strings, `address`,
-  `transform` and `meta` tables, `transform` numbers (`decimal_shift` a 32-bit integer),
-  `subscribe`/`enabled` booleans, and a `map` table whose shape and output types are valid
-  (§4.3). The checks of a `map` against the point's `mode` and `datatype` apply to the
-  resolved point, since a library may declare the map and the site the datatype. A value read leniently instead — an unknown `access` as
-  `"read"`, an unparseable `poll_interval` as the device's — would load and quietly do the
-  wrong thing.
+  number and an optional unit (`ms` in whole milliseconds, `s`, `m` or `h`; none means seconds),
+  optionally surrounded by whitespace. Signs, exponents and `inf`/`nan` are not durations.
+- A key the contract does not define MUST be rejected, naming the key, its table and the closest
+  known key when there is one. This covers the top level, `[connector]`, `[mqtt]`, every
+  `[[device]]` (a disabled one included), a point (inline or in a library), its `transform`, its
+  `map` and the map's `cases`, and `[library]`. The protocol-specific objects (§3.2) are checked by
+  the connector's own schema, and `meta` is free-form.
+
+**Disabled devices and points**
+
+- `enabled` MUST be a boolean in every definition that carries it (default `true`).
+- A device with `enabled = false` is **not loaded**: the connector MUST NOT connect to, poll,
+  describe or answer commands for it, and MUST NOT read anything else about it, its point libraries
+  included; only the names of its keys are checked. Its `name` still counts towards uniqueness, and
+  `set-config` (§6.3, target `device:<name>`) can switch it on again. A device switched off by
+  a reload or a restart is left like a removed one: no longer polled or answered for, with its retained
+  link status (§8) not cleared.
+- A point with `enabled = false` is **left out of its device**, as if it were not configured: the
+  connector MUST NOT read, subscribe to, write or describe it, and it appears in nothing the
+  connector publishes. A later definition can switch a point back on, and
+  `{ id = "<point-id>", enabled = false }` switches off a point a library supplies (§3.4). A
+  disabled point is exempt from the completeness rules (an `address`, a `datatype` when typed), but
+  what it declares MUST still be valid.
+
+**Method points**
+
 - A `"call_method"` point (§3.1) MUST NOT declare `mode`, `datatype`, `endianness`,
   `word_order`, `transform`, `map`, `poll_interval`, `sampling_interval`, `subscribe`, `report`
-  or `meta.parameter`, checked on the resolved point, so a library's method point patched by the
-  site is checked too. Settings it only inherits from its device or `[connector]` are not its
-  own and are allowed. A configuration with a `"call_method"` point MUST be rejected when the
-  connector does not list `call-method` in its `command_verbs` (§7).
-- A key the contract does not define MUST be rejected — at the top level, in `[connector]` and
-  `[mqtt]`, in a `[[device]]` (a disabled one included), in a point, inline or in a point
-  library (§3.4), in its `transform`, its `map` and each of the map's `cases`, and in a
-  library's `[library]` — naming the key and the
-  table it is in, and the known key it most resembles when one is close. A misspelt setting
-  (`polling_interval` for `poll_interval`) would otherwise be accepted and do nothing. The
-  protocol-specific objects (`connection`, `protocol_address`, `address`) are delegated to the
-  connector's own schema, and `meta` is free-form.
+  or `meta.parameter`. Settings it only inherits from its device or `[connector]` are allowed.
+- A configuration with a `"call_method"` point MUST be rejected when the connector does not list
+  `call-method` in its `command_verbs` (§7).
 
 ### 3.4 Point libraries
 
-A device type has the same data points on every instance; what differs from one instance to
-the next is the connection information. A **point library** is that point list in its own
-file, carrying no connection information at all:
+A **point library** is the point list of one device type in its own file, without connection
+information. [RFC 0004](../rfc/0004-point-libraries.md) explains the design.
 
 ```toml
 # /usr/share/tedge-dot/points.d/modbus/acme-meter-v2.toml
@@ -377,120 +323,85 @@ points_from      = ["acme-meter-v2", "site-extras"]
 ```
 
 A library holds **only** `[library]` and `[[point]]`. A file that also carries `connector`,
-`mqtt`, `connection` or `device` is a connector configuration and MUST be rejected as such.
+`mqtt`, `connection` or `device` MUST be rejected as a library.
 
 #### Resolution
 
 A `points_from` entry is either a **name** or a **path**; an entry containing `/`, or ending
-in `.toml`, is a path, and a relative path resolves against the referencing configuration
-file's own directory. A name is resolved as `<dir>/<protocol>/<name>.toml` in each directory
+in `.toml`, is a path, and a relative path resolves against the directory of the referencing
+configuration file. A name is resolved as `<dir>/<protocol>/<name>.toml` in each directory
 of the **library search path**, first match winning:
 
 | Precedence | Directory | For |
 | --- | --- | --- |
 | 1 | `/etc/tedge/plugins/ot/points.d` | a site's own libraries; shadow packaged ones of the same name |
-| 2 | `/usr/share/tedge-dot/points.d` | libraries shipped by a package (a connector's, or a vendor's device pack) |
+| 2 | `/usr/share/tedge-dot/points.d` | libraries shipped by a package |
 
 `[connector] point_library_path` (an array of directories, relative ones resolved against the
-configuration file's directory) **replaces** that default path, and MUST therefore name at
-least one directory — an empty or unusable list is a configuration error, not a way to say
-"no libraries", and MUST NOT be read as if the key were absent. Where the key *is* absent, the
-`TEDGE_DOT_POINT_LIBRARY_PATH` environment variable (colon-separated) replaces the default
-path instead, which is how a source checkout points at its own libraries. Names are protocol-scoped because a point's
-`address` is protocol-specific (§3.2): the same device type can have a library per protocol,
-and only the connector's own is ever loaded.
+configuration file's directory) **replaces** that default path. It MUST name at least one
+directory; an empty or unusable list is a configuration error and MUST NOT be read as if the key
+were absent. Where the key *is* absent, the `TEDGE_DOT_POINT_LIBRARY_PATH` environment variable
+(colon-separated) replaces the default path instead.
 
 #### Ordering and overrides
 
-Points are collected in order — each library in the order listed, then the device's own
-inline `[[device.point]]` entries — and a definition whose `id` already exists **patches** the
-one collected so far rather than adding a second point:
+Points are collected in order, each library as listed and then the device's own inline points. A
+definition whose `id` already exists **patches** the one collected so far:
 
-- `meta` and `transform` are merged key by key (recursively for `meta`), so one field can be
-  adjusted without restating the rest;
-- `map` (§4.3) is **replaced** whole: its cases are an ordered list, so merging two would mean
-  nothing. `map = {}` removes an inherited map;
+- `meta`, `transform`, `report` and `grouping` are merged key by key (recursively for `meta`);
+- `map` (§4.3) is **replaced** whole, and `map = {}` removes an inherited map;
 - every other field, `address` included, is **replaced** when the overriding definition
-  declares it (a partly-inherited protocol address is not a meaningful thing). `name` and
-  `description` (§3.1) are ordinary scalars under this rule, which is what lets a site relabel
-  an inherited point — one label at a time — without restating its address. `enabled` is one
-  too, so `{ id = "<point-id>", enabled = false }` switches off an inherited point (§3.3);
+  declares it;
 - a field the override does not mention keeps its inherited value.
 
-Inline points are applied last, so a device always wins over the libraries it references.
-That ordering is what lets a site extend or adjust a packaged list — add a few points, retitle
-a parameter, slow one point's `poll_interval` — without editing the file the package owns and
-an upgrade replaces.
-
-The validation rules of §3.3 apply to the **resolved** point: a definition that only ever
-appears as a patch, with no library supplying the rest, is rejected for the fields it is
-missing. Within a single library a repeated `id` is an error, not an override: there is no
-order in which to apply it.
+A definition that only ever appears as a patch, with no library supplying the rest, is rejected for
+the fields it is missing.
 
 #### The device type a library declares
 
-`[library] type` names the device type the points describe (§3.1). A device that does not
-declare its own `type` inherits it from the **first** library in `points_from` that declares
-one; later references extend that type rather than redefine it (`["acme-meter-v2",
-"site-extras"]`), and a `type` on the device itself wins over every library.
-
-A library that declares no `type` leaves the device without one: the file name is deliberately
-not used instead, because the type ends up as a tenant-wide identifier in the cloud (§5.2) and
-is worth declaring on purpose.
+A device that does not declare its own `type` inherits it from the **first** library in
+`points_from` that declares one. A library that declares no `type` contributes none; its file name
+is not used instead.
 
 #### Library address settings
 
-Some protocols need to know what a library's addresses were written against. `[library]
-namespaces` is the one such key today: OPC UA's namespace table (OPC UA connector spec §3.9).
-The loader does not interpret it. Instead, every resolved point remembers the `[library]` table
-of the library its `address` came from, and a connector reads its protocol's settings from
-there. A definition that replaces the address, inline or from a later library, also replaces
-that origin, so an inline address always counts as the device's own. The origin is never
-written back to a persisted configuration and never appears in a sample.
+`[library] namespaces` is the one protocol-specific library key today: OPC UA's namespace table
+(OPC UA connector spec §3.9). The loader does not interpret it. Every resolved point remembers the
+`[library]` table of the library its `address` came from, and a connector reads its protocol's
+settings from there. A definition that replaces the address also replaces that origin, so an inline
+address counts as the device's own. The origin is never written back to a persisted configuration
+and never appears in a sample.
 
 #### Relationship to the rest of the contract
 
-Resolution happens when the configuration is **loaded**, so a protocol module, a flow, the
-capability descriptor and the `sample` envelopes see no difference between a point that was
-inherited and one that was written inline. What is *not* expanded is the configuration
-document the runtime keeps for the management verbs (§6.3): it retains the `points_from`
-reference, so persisting a patched configuration never bakes a library's points into the
-operator's file, and `define-device` MAY define a device from connection information plus a
-reference alone. That is the hook for discovery: a mechanism that finds instances on the
-network (mDNS, a scan, an asset inventory) publishes one small `define-device` per instance
-naming a device type it already knows.
+Resolution happens when the configuration is **loaded**, so modules, flows, the descriptor and
+samples see no difference between an inherited point and an inline one. The configuration document
+the runtime keeps for the management verbs (§6.3) retains the `points_from` reference, so persisting
+it never writes a library's points into the operator's file. `define-device` MAY define a device from
+connection information and a reference alone.
 
 A connector MUST report an unresolvable reference as a configuration error naming what it
-looked for; it MUST NOT silently resolve a device to zero points. A library that declares an
-empty `point` list is therefore rejected exactly like one that declares none at all: left to
-resolve, the device would come up healthy and publish nothing, which is also what a generated
-library that found nothing would produce.
+looked for; it MUST NOT silently resolve a device to zero points. A library with an empty or missing
+`point` list is rejected.
 
-A reference *introduced* by a **management command** (§6.3) MUST be a name, never a path, and
-MUST be refused before the path is opened. A configuration file is written by whoever
-administers the device, but a command is a different trust boundary: a reference taken from the
-broker could otherwise name an arbitrary path and have the connector report what it found
-there — whether the file exists, and, through a parse error, part of its contents — in the
-retained command result. Names are all a discovery mechanism needs.
+**Trust boundary.** A configuration file is written by whoever administers the device; a command
+comes from the broker. Therefore:
 
-Only what the command changes is judged: the path references a device already had remain
-valid, so a configuration that legitimately uses the path form still accepts every management
-verb. A connector MUST therefore compare the patched document against the one it held, not
-scan the result as a whole.
-
-The same boundary applies to **local-only settings**: protocol settings that name files on the
-gateway (a password file, a PKI directory, a client certificate) or relax security (accepting
-any server certificate, allowing plaintext passwords). A module declares them by key; a
-management command that *adds or changes* one, anywhere in `[connection]` or in a device's
-`protocol_address`, MUST be refused before anything is written, with a reason naming the key but
-not its value. As above, values the configuration already has stay valid. Removing one is a
-change too (a device-level `false` may be what overrides a `[connection]` opt-in); removing a
-whole device is not. The OPC UA and SNMP connectors declare theirs in their specifications.
+- A library reference *introduced* by a management command (§6.3) MUST be a name, never a path, and
+  MUST be refused before the path is opened.
+- **Local-only settings** are protocol settings that name files on the gateway (a password file, a
+  PKI directory, a client certificate) or relax security. A module declares them by key. A
+  management command that adds, changes or removes one, anywhere in `[connection]` or in a device's
+  `protocol_address`, MUST be refused before anything is written, with a reason naming the key but
+  not its value. Removing a whole device is allowed. The OPC UA and SNMP connectors declare theirs
+  in their specifications.
+- Only what the command changes is judged: path references and local-only values the configuration
+  already has stay valid. A connector MUST therefore compare the patched document against the one it
+  held.
 
 ## 4. Datatypes (typed mode)
 
-In `typed` mode the driver applies **only** primitive decoding. The contract defines this
-closed set of primitive datatypes:
+In `typed` mode the module applies **only** primitive decoding, to this closed set of datatypes:
 
 | `datatype` | Meaning | JSON `value` type |
 | --- | --- | --- |
@@ -504,31 +415,18 @@ closed set of primitive datatypes:
 | `string` | fixed-length text (encoding declared per connector) | string |
 | `bytes` | opaque byte run (always emitted as hex) | string (hex) |
 
-Decoding semantics:
-
 - **Endianness** (`endianness`) selects byte order within the smallest addressable unit.
 - **Word order** (`word_order`) selects the order of multi-word reads when a value spans more
-  than one of the protocol's native words (for example, two Modbus 16-bit registers forming a
-  32-bit value). Protocols whose values are not word-addressed simply ignore this field.
-- The driver MUST NOT apply renaming, unit conversion, thresholding, or thin-edge JSON
-  shaping. Those are flow responsibilities. (The declared reporting policy, §5.3, is not
-  driver thresholding: like `transform`, it is a contract-level point field the **SDK
-  runtime** applies to every connector alike. A module MUST NOT filter samples itself.) The one numeric transform the driver MAY apply is
-  the **declared per-point linear transform** (`point.transform`, §4.2): because scaling is an
-  intrinsic property of a signal rather than flow logic, it is a contract-level point field whose
-  math is owned by the SDK. The driver only invokes the SDK helper; it MUST NOT invent any other
-  scaling, offset, or rounding. The declared value map (`point.map`, §4.3) is the non-linear
-  counterpart; the **SDK runtime** applies it, never the driver.
-- Bit-field extraction (start bit / bit count within a word) MAY be supported by a connector
-  as a `typed` refinement and, if so, MUST be declared in that connector's spec. Doing it in JS
-  is error-prone.
-- Selecting **one primitive out of a structured value** MAY likewise be supported, and MUST
-  then be declared in the connector's spec: a field of a structure, or one element of an array,
-  addressed by the point (for OPC UA, `address.field` and `address.index`). The selected
-  primitive is decoded and published like any other typed value, so `value` stays a number,
-  boolean or string and the point carries one value per sample. A structured value is never
-  published whole in `typed` mode. Bit-field extraction and this selection are the only
-  decoding refinements allowed beyond whole-primitive decode.
+  than one of the protocol's native words, such as two 16-bit registers. Protocols whose values are
+  not word-addressed ignore it.
+- A module MUST NOT apply renaming, unit conversion, thresholding, rounding or thin-edge JSON
+  shaping, and MUST NOT filter samples. Scaling and mapping are declared per point (`transform`,
+  §4.2; `map`, §4.3), as is the reporting policy (§5.3), and their rules are owned by the SDK.
+- A connector MAY support two refinements, and MUST then declare them in its spec: **bit-field
+  extraction** (start bit and bit count within a word), and selecting **one primitive out of a
+  structured value** (a structure's field or an array's element, for OPC UA `address.field` and
+  `address.index`). The selected primitive is published like any other typed value. A structured
+  value is never published whole in `typed` mode, and no other refinement is allowed.
 
 ### 4.1 64-bit integers
 
@@ -539,8 +437,9 @@ MAY be emitted as numbers with `value_repr: "number"`.
 
 ### 4.2 Per-point linear transform
 
-A point MAY declare a `transform` object. The SDK applies it to the decoded **numeric** value
-immediately after primitive decode (and after bit-field extraction):
+A point MAY declare a `transform`. On reads the module calls the SDK's helper on the decoded
+**numeric** value, immediately after primitive decode and bit-field extraction, and MUST NOT apply
+any other scaling, offset or rounding:
 
 ```
 out = (value * multiplier * 10^decimal_shift / divisor) + offset
@@ -549,53 +448,36 @@ out = (value * multiplier * 10^decimal_shift / divisor) + offset
 | Field | Default | Notes |
 | --- | --- | --- |
 | `multiplier` | `1` | |
-| `divisor` | `1` | A `0` divisor is treated as `1`. |
-| `decimal_shift` | `0` | Power-of-ten shift (e.g. `-3` divides by 1000); mirrors the legacy `decimalshiftright`. |
+| `divisor` | `1` | A `0` divisor is treated as `1`, on reads and writes. |
+| `decimal_shift` | `0` | Power-of-ten shift (e.g. `-3` divides by 1000). |
 | `offset` | `0` | Added last. |
 
-Rules:
+It applies **only** to `number` values, and is a no-op in `raw` mode. The scaled value is what the
+sample's `value` carries; `raw` remains the unmodified wire bytes.
 
-- The transform applies **only** to `number` values. `bool`, `string`, and `bytes` values pass
-  through unchanged, and it is a no-op in `raw` mode.
-- The scaled value is what the sample's `value`/`value_repr` carry; `raw` always remains the
-  unmodified wire bytes.
-- The math is owned by the SDK so every connector scales identically. Connectors invoke the SDK
-  helper rather than re-implementing it.
-
-**Writes** run the transform in reverse. A write request carries the value in the same
-engineering units as the sample's `value` (§6.2), so before the connector encodes it the SDK maps
-it back to the raw value:
+**Writes** run the transform in reverse. A write carries engineering units (§6.2), and the SDK
+converts it once, on every write path (`write`, each entry of `write-batch`, the CLI `write`);
+connectors never do. A value map (§4.3) is reversed first.
 
 ```
 raw = (value - offset) * divisor / (multiplier * 10^decimal_shift)
 ```
 
-- The same `0` divisor rule applies. Only `number` values of `typed` points are inverted; `bool`
-  and `string` values, and `raw` writes, are passed to the connector unchanged.
-- For an integer `datatype` (`int8` … `uint64`, including bit-field points) the result is rounded
-  to the nearest integer, ties away from zero, so `21.5` with `multiplier = 0.1` writes `215`
-  rather than a truncated `214`. Float datatypes keep the unrounded value, so a writable point
-  with a transform whose device value is an integer must declare that integer `datatype` (the
-  raw type), not a float — e.g. an SNMP `integer`/`timeticks` object scaled by `divisor = 100`
-  is `datatype = "int32"`/`"uint32"`, otherwise `2.3` inverts to `229.99999999999997` and the
-  connector rejects the fractional value.
-- The raw value must fit the `datatype`: one outside its range (e.g. `-45` with `offset = -40`
-  on a `uint16`, which inverts to `-5`) fails the write rather than wrapping.
-- A transform whose scale `multiplier * 10^decimal_shift` is `0` has no inverse, and a value
-  whose raw result is not finite cannot be written: the write is `failed` with a reason and
-  nothing is sent to the device.
-- The SDK applies the inverse once, on every write path (`write`, each entry of `write-batch`,
-  and the CLI `write`); connectors never apply the transform on write. A point with a value
-  map (§4.3) has the written value mapped back to the device value first.
+- Only `number` values of `typed` points are inverted; `bool` and `string` values, and `raw`
+  writes, pass through unchanged.
+- For an integer `datatype`, bit-field points included, the result is rounded to the nearest
+  integer, ties away from zero: `21.5` with `multiplier = 0.1` writes `215`. Float datatypes are not
+  rounded, so a writable point whose device value is an integer must declare that integer
+  `datatype`.
+- A result outside the `datatype`'s range fails the write rather than wrapping.
+- A scale `multiplier * 10^decimal_shift` of `0`, or a result that is not finite, fails the write
+  with a reason, and nothing is sent to the device.
 
 ### 4.3 Value mapping
 
 A point MAY declare a `map` that converts its value between the device's representation and
-the one its samples carry: an operating state code to a label, ranges of codes to a band with
-a catch-all, a number stored as text to a number (so it can become a measurement). It is the
-non-linear, type-changing counterpart of `transform` and, like it, a contract-level point field
-whose rules the SDK owns: the **SDK runtime** applies it to every connector alike, and a
-connector never sees it.
+the one its samples carry. The **SDK runtime** applies it to every connector alike; a module never
+sees it. [Mapping values](../mapping-values.md) has recipes.
 
 ```toml
 [[device.point]]
@@ -626,47 +508,47 @@ map      = { as = "number" }                            # "21.5" <-> 21.5
 | `default` | number, string or bool | The output for a value no case matches. |
 | `as` | `"number"`, `"string"` or `"bool"` | Convert a value no case matches to this type. Cannot be combined with `default`. |
 
-**Reads.** The map applies after primitive decode and `transform`, so range bounds are in the
-point's engineering units, and before the reporting policy (§5.3), which therefore compares the
-mapped value. Matching:
+**Reads.** The map applies after `transform`, so range bounds are in engineering units, and before
+the reporting policy (§5.3), which compares the mapped value.
 
-- Numbers compare numerically; a 64-bit integer carried as a string (§4.1) compares as that
-  integer, exactly. Strings compare exactly and case-sensitively; a bool matches only a bool.
-  There is no coercion: a numeric `eq` never matches the text `"1"` (use `as`). `NaN` matches
-  no case.
+- Numbers compare numerically, a 64-bit integer carried as a string (§4.1) exactly as that integer.
+  Strings compare exactly and case-sensitively; a bool matches only a bool. There is no coercion: a
+  numeric `eq` never matches the text `"1"`. `NaN` matches no case.
 - A value no case matches takes `default`, else the `as` conversion, else the sample is
   published `quality = "bad"` with no `value` and
-  `error = "point <id>: no mapping for value <v>"`. That is a mapping failure, not a failed
-  read: it does not affect the link status (§8), reconnects or liveness.
-- `as` conversions: **number** — a string is parsed as a decimal
-  (`[+-]?(digits[.digits?] | .digits)([eE][+-]?digits)?`, surrounding whitespace ignored, finite;
-  no hexadecimal, `inf` or `nan`), a bool is `1`/`0`; **string** — a number becomes the shortest
-  decimal digits that read back as the same number, in positional notation (`0.1`, `12`,
-  `1000000000000000000000`, never an exponent; `-0` is `0`), a bool `"true"`/`"false"`;
-  **bool** — a number is `true` unless it is `0`, a string is `true` for `true`/`1`/`on`/`yes`
-  and `false` for `false`/`0`/`off`/`no` (any case, whitespace trimmed). A value already of the
-  type is unchanged; one that cannot be converted makes the sample bad, as above.
-- A mapped sample carries `source_value` (and `source_value_repr`): the value before the map,
-  after `transform` — the code behind the label (§5). `bad` samples of failed reads carry no
-  value and are untouched.
+  `error = "point <id>: no mapping for value <v>"`. That is not a failed read: it does not affect
+  the link status (§8), reconnects or liveness.
+- `as` conversions (a value already of the type is unchanged; one that cannot be converted makes the
+  sample bad, as above):
+  - **number**: a string is parsed as a decimal
+    (`[+-]?(digits[.digits?] | .digits)([eE][+-]?digits)?`, surrounding whitespace ignored, finite;
+    no hexadecimal, `inf` or `nan`); a bool is `1`/`0`.
+  - **string**: a number becomes the shortest decimal digits that read back as the same number, in
+    positional notation (`0.1`, `12`, `1000000000000000000000`, never an exponent; `-0` is `0`); a
+    bool is `"true"`/`"false"`.
+  - **bool**: a number is `true` unless it is `0`; a string is `true` for `true`/`1`/`on`/`yes` and
+    `false` for `false`/`0`/`off`/`no` (any case, whitespace trimmed).
+- A mapped sample carries `source_value` and `source_value_repr` (§5): the value after `transform`
+  and before the map.
 
-**Writes.** A write carries the **mapped** value (§6.2), so the SDK maps it back to the device
-value before the inverse transform (§4.2) and the encoding: it takes the first case whose `to`
-equals the written value (compared as above) and writes that case's `eq` (the first entry of a
-list) or its range's `write`. A range without `write` is read-only, so a later case with the
-same `to` may still supply the write. With no such case and an `as`, it writes the reverse
-conversion into the point's own type (`21.5` → `"21.5"` for a `string` point). The write is
-`failed`, and nothing is sent to the device, when the written value's type is not the map's
-output type, when it matches only `default` (never writable) or nothing, or when the reverse
-conversion fails; the reason lists the accepted values. A `raw` write (§6.2) bypasses the map.
+**Writes.** A write carries the **mapped** value (§6.2), which the SDK maps back before the inverse
+transform (§4.2). It takes the first case whose `to` equals the written value (compared as for
+reads) and that can be written, and writes that case's `eq` (the first entry of a list) or its
+range's `write`; a range without `write` is read-only. With no such case and an `as`, it writes the reverse conversion into
+the point's own type. The write is `failed`, and nothing is sent to the device, when the written
+value's type is not the map's output type, when it matches only `default` or nothing, or when the
+reverse conversion fails; the reason lists the accepted values. A `raw` write (§6.2) bypasses the
+map.
 
-**Validation** (at load and on reload, naming the device, the point and the key or case):
-`default` and `as` together; outputs (`to`, `default`, the `as` type) of more than one type —
-every map publishes one `value_repr`; a case without `to`, with both `eq` and a range, with
-neither, with an empty `eq` list or with `min > max`; `write` outside its range or on an `eq`
-case; a range on a `string` or `bool` point; an `eq` of a type the point's value can never be;
-a map on a `raw`-mode or `bytes` point. A map with none of `cases`, `default` and `as` is
-refused, except the empty table, which means no map.
+**Validation** (at load and on reload, naming the device, the point and the key or case) refuses:
+
+- `default` and `as` together, and outputs (`to`, `default`, the `as` type) of more than one type;
+- a case without `to`, with both `eq` and a range, with neither, with an empty `eq` list or with
+  `min > max`;
+- `write` outside its range or on an `eq` case;
+- a range on a `string` or `bool` point, and an `eq` of a type the point's value can never be;
+- a map on a `raw`-mode or `bytes` point;
+- a map with none of `cases`, `default` and `as`, except the empty table, which means no map.
 
 Test vectors both SDKs run are in [test-vectors/map/](test-vectors/map/).
 
@@ -743,93 +625,58 @@ native address so flows can route or debug). The example below uses Modbus to ma
 ### 5.2 Parameters (writable points as device state)
 
 A point whose `access` permits writes is, to an operator, a *parameter*: a setting with a
-current value and a control to change it. The contract deliberately adds no mechanism for
-this beyond echoing `access`, `meta` and the device `type` in samples: a flow
-(`ot-parameter-state`) derives one
-retained twin fragment per *parameter set* from the samples and acknowledged writes, and
-cloud-specific tooling (`tedge-dot describe`) renders the same sets as cloud-side definitions.
-A read-only point can opt in with `meta.parameter = true`, a writable point can opt out with
-`meta.parameter = false`. A parameter's key inside its fragment is its point id, or
-`meta.parameter.key` when the point names one — so a point can keep an id that is unique on the
-device (`firmwareVersion`) and still be `version` in its `firmware` set with
-`meta.parameter = { key = "firmware.version" }`: a key `<set>.<key>` names its set too (absolutely,
-so it cannot be combined with `set` or `group`), while a key without a dot stays in the point's usual
-set (and cannot be combined with `set`). Keys SHOULD be plain
-identifiers (`[A-Za-z0-9_]`) and unique per set on a device. The capability descriptor lists
-every point that names a key (`parameter_keys`, §7), so consumers know the keys before any sample:
-after a restart, since samples are not retained, and for a write-only point, which never samples.
+current value and a control to change it. The connector only echoes `access`, `meta` and the device
+`type` in samples. The `ot-parameter-state` flow derives one retained twin fragment per *parameter
+set* from samples and acknowledged writes, and `tedge-dot describe` renders the same sets as
+cloud-side definitions. [RFC 0003](../rfc/0003-parameter-writes.md) and
+[RFC 0005](../rfc/0005-device-types-and-parameter-sets.md) explain the design, and the
+[flows README](../../flows/README.md) shows how to use it.
 
-**Literal parameters.** A point that needs no set names a fragment with
-`meta.parameter = { fragment = "<name>" }` and is published as that fragment: its value IS the
-fragment (`"pump_speed": 42`), not a key in an object. The name is used verbatim, like `set`, and
-SHOULD be a plain identifier. A literal is in no set, so `fragment` cannot be combined with `set`,
-`group` or `key`. One name is either a literal fragment or a set, never both, on any device of the
-tenant. The presentation options (`title`, `description`, `min`, `max`, `enum`, `default`) keep
-their meaning. The capability descriptor lists every literal in `parameter_keys` (§7) with its
-`fragment`, for the same reason it lists keys.
+`meta.parameter = true` makes a read-only point a parameter, and `meta.parameter = false` keeps a
+writable one from being one. As a table it takes these keys, besides the presentation options
+(`title`, `description`, `min`, `max`, `enum`, `default`):
+
+| Key | Meaning |
+| --- | --- |
+| `key` | The parameter's key inside its fragment, else the point id. `<set>.<key>` names an absolute set too, and cannot be combined with `set` or `group`; a key without a dot cannot be combined with `set`. Keys SHOULD be plain identifiers (`[A-Za-z0-9_]`), unique per set on a device. |
+| `group` | A second set *of the same device type* (`commissioning` → `acme_meter_v2_commissioning_parameters`). |
+| `set` | An absolute set name, used verbatim. A bare string (`meta.parameter = "pump"`) is this form. It wins over `group`. |
+| `fragment` | Makes the point a **literal parameter**: its value is the whole fragment of this name (`"pump_speed": 42`), and it is in no set. Cannot be combined with `set`, `group` or `key`. The name is used verbatim and SHOULD be a plain identifier. One name is either a literal fragment or a set, never both, on any device of the tenant. |
 
 **Naming a set.** A set name is a tenant-wide identifier in the cloud, so it is qualified by the
-*device type* (§3.1) — what decides which points exist — and never by the protocol alone, which
-says nothing about them:
+*device type* (§3.1):
 
 ```text
 <device type, else the protocol>_<group, default "control">_parameters
 ```
 
-Every *run* of characters outside `[A-Za-z0-9]` folds to a single `_`, so `acme-meter-v2` with
-the default group gives `acme_meter_v2_control_parameters`. Two knobs refine it, both under `meta.parameter`:
+Every *run* of characters outside `[A-Za-z0-9]` folds to a single `_`, so `acme-meter-v2` with the
+default group gives `acme_meter_v2_control_parameters`. Device types that declare no `type` share
+one name per protocol; `tedge-dot describe` warns about it.
 
-| Key | Meaning |
-| --- | --- |
-| `group` | A second set *of the same device type* (`commissioning` → `acme_meter_v2_commissioning_parameters`). |
-| `set` | An absolute name, used verbatim — the escape hatch for an identifier that predates this rule, or for a set deliberately shared by several device types. A bare string (`meta.parameter = "pump"`) is this form. |
+`group` and `set` MAY each be a **list**: the point then belongs to every set it names, and its value
+is published to each of their fragments. Non-string entries are ignored, a list that names nothing
+usable counts as no list, and names that fold to the same set are not repeated.
 
-Either key MAY be a **list**, and the point then belongs to every set it names — operators group
-signals by what they are *for*, and one setpoint can belong on the commissioning screen and the
-daily-operation one:
+**Keeping a set current.** A fragment must hold exactly the parameters the device has now, because
+Cumulocity sends the whole fragment back with an operator's edit and a key without a point fails the
+update. The flow therefore drops a point from every set when the link status (§8) no longer lists it,
+and from a set its latest sample no longer names. A set left with no points is cleared with an empty
+retained message. A fragment published before the mapper restarted, for a set with no configured
+point left, is not seen and is cleared by hand.
 
-```toml
-meta.parameter = { group = ["control", "commissioning"] }
-```
-
-Such a point is a property of *each* of those definitions, and its value is published to each of
-their fragments, so the groups never disagree about it. Empty lists and non-string entries are
-ignored (a list that names nothing usable behaves like no list at all), names that fold to the
-same set are not repeated, and an absolute `set` still wins over `group`.
-
-A device with no declared type falls back to `<protocol>_control_parameters`, which every other
-device type on that protocol also falls back to: fine for a fleet of one type, a collision for a
-fleet of several, and the reason `tedge-dot describe` warns about it. Consumers derive the same
-name from the device `type` echoed in samples and on the link status, so the connector, the
-flows and the cloud-side definitions agree without sharing a configuration file.
-
-**Keeping a set current.** A fragment must hold exactly the parameters the device has now:
-Cumulocity sends the whole fragment back with an operator's edit, so a key for a point that is
-gone fails every update of that set. The flow therefore drops a point from every set when the
-link status (§8) no longer lists it, and from a set its latest sample no longer names (its
-group, its type or its access changed); a set left with no points is cleared with an empty
-retained message rather than published as `{}`. A fragment the flow no longer holds in memory —
-published before the mapper restarted, for a set with no configured point left — is the one
-case it cannot see, and is cleared by hand (see RFC 0005).
-
-A mapped point (§4.3) is a parameter like any other: its fragment holds the mapped value (the
-label), an operator's edit is written as that label and the SDK maps it back, and
-`tedge-dot describe` renders the property with the map's output type and, when its writable
-values form a closed set (no `as`), lists them as the property's `enum`, so the cloud offers a
-choice. The datatype's range does not apply to a mapped property; `meta.parameter.enum`,
-`min` and `max` still win.
-
-See [RFC 0003](../rfc/0003-parameter-writes.md) and
-[RFC 0005](../rfc/0005-device-types-and-parameter-sets.md).
+**Mapped points.** The fragment of a mapped point (§4.3) holds the mapped value, and an operator's
+edit is written as that value. `tedge-dot describe` renders the property with the map's output type
+and, when its writable values form a closed set (no `as`), lists them as its `enum`. The datatype's
+range does not apply; `meta.parameter.enum`, `min` and `max` still win.
 
 ### 5.3 Reporting policy (report by exception)
 
 By default every reading is published. A point MAY declare a **reporting policy** that
-publishes it only when it matters — on a change, on a change beyond a deadband, at most so
-often, once a new value has settled — and a **heartbeat** that still publishes it now and then
-when nothing changes. The policy is applied by the **SDK runtime** in front of the sample topic,
-so every consumer (flows, alarms, the parameter twin, third-party tools) and the broker itself
-see the reduced stream, and every connector behaves identically. It is configured, not coded:
+publishes it only on a change, beyond a deadband, at most so often or once settled, and a
+**heartbeat** that still publishes it when nothing changes. The **SDK runtime** applies it in front
+of the sample topic, so every consumer sees the reduced stream.
+[Reducing data volume](../reducing-data-volume.md) has examples and advice.
 
 ```toml
 [connector]
@@ -852,8 +699,8 @@ report = { on_change = true }                      # this device's points: only 
 | `max_interval` | duration | Heartbeat: publish the point's next **fresh reading** once this long has passed since its last publish, even if unchanged. |
 | `debounce` | duration | Publish a changed value only once it has stayed the same (within the deadband, if one is set) for this long. Implies `on_change`. |
 
-A duration of `"0"`, `on_change = false` and `deadband = 0` switch a setting off, which is how a
-more specific level turns off one it inherits.
+A duration of `"0"`, `on_change = false` and `deadband = 0` switch off a setting, an inherited one
+included.
 
 **Inheritance.** The effective policy of a point merges, key by key and each winning over the
 ones before it: `[connector] report`, the device's `report`, the point's `report` in a point
@@ -864,48 +711,45 @@ point.
 
 **Rules** (per device and point):
 
-1. **Always published**, whatever the policy: the first reading after the connector starts, after
-   an applied reload or management command (§6.3), after the device reconnects, after a
-   `write`, `write-batch` (or other write) command to the device (a rejected or clamped write reads back
-   unchanged, while the parameter twin already shows the written value), and after the
-   connection to the broker is restored; and any reading whose `quality` differs from the last
-   published one. Publishing a quality change discards a held reading, so an older good value
-   never follows a newer bad one.
+1. **Always published**, whatever the policy: any reading whose `quality` differs from the last
+   published one, and the first reading after
+   - the connector starts, or applies a reload or a management command (§6.3);
+   - the device reconnects;
+   - a `write`, `write-batch` or other write command to the device, since a rejected or clamped
+     write reads back unchanged;
+   - the connection to the broker is restored.
+
+   Publishing a quality change discards a held reading, so an older good value never follows a newer
+   bad one.
 2. **Change.** Numbers (`value_repr = "number"`) compare numerically after `transform`: any
    difference above 1e-9 with `on_change` alone, at least the deadband when one is set (with a
    percent deadband and a last value of 0, any change). `NaN` equals only `NaN`. Everything
-   else — booleans, strings, 64-bit integers carried as strings (§4.1), raw points — compares by
-   exact equality of `value_repr` and `value` (or `raw` when there is no value); the deadband
-   does not apply to them. A mapped point (§4.3) is compared by its **mapped** value, so two
-   codes with one label are no change, and a deadband applies only when the map's output is a
-   number.
+   else (booleans, strings, 64-bit integers carried as strings (§4.1), raw points) compares by
+   exact equality of `value_repr` and `value` (or `raw` when there is no value), without the
+   deadband. A mapped point (§4.3) is compared by its **mapped** value.
 3. **Deadband drift.** Differences are measured from the last *published* value, so a slow
    drift is reported once it adds up to the deadband.
 4. **Heartbeat.** A heartbeat never re-publishes an old reading. A polled point's next poll is
    published; a pushed (subscribed) point is **read on demand**, at most once per
-   `max_interval`. A failed or timed-out read publishes a `bad` sample (and affects the link
-   status like a failed poll), so a dead source is reported rather than hidden. A point the
-   module cannot read on demand — an SNMP trap, a CAN frame — gets no heartbeat.
+   `max_interval`. A failed or timed-out read publishes a `bad` sample and affects the link
+   status like a failed poll. A point the module cannot read on demand (an SNMP trap, a CAN frame)
+   gets no heartbeat.
 5. **Timing.** Held and debounced readings are published on the first pass of the runtime's
    loop after their interval ends, keeping the `ts` of the reading.
 6. **`seq`** counts published samples only (§5).
 7. **Replayed readings.** A module that delivers history after the fact (an archive read after
    an outage) marks those pushed samples as **replayed** (`replayed` in both SDKs) and gives
    each its source time. For a replayed reading, `min_interval`, `debounce` and `max_interval`
-   are measured on **source time**, so a burst of history is reduced exactly as the live stream
-   would have been, not to its first and last value; a held or settled reading whose interval
-   ends within the replay is published as the replay reaches that time. The replay ends at the
-   point's first live reading, or 2 s after its last replayed one; a reading still held or
-   settling then waits on the runtime clock from that moment. No heartbeat read is made for a
-   point while it replays. A replayed sample without a source time is handled as a live one,
-   with a warning.
+   are measured on **source time**, and a held or settled reading whose interval ends within the
+   replay is published as the replay reaches that time. The replay ends at the point's first live
+   reading, or 2 s after its last replayed one; a reading still held or settling then waits on the
+   runtime clock from that moment. No heartbeat read is made for a point while it replays. A
+   replayed sample without a source time is handled as a live one, with a warning.
 
-The one-shot CLI `read` is not subject to the policy. The runtime publishes the effective
-policies in the capability descriptor (`reports`, §7), so a consumer can tell why a point is
-quiet. Because every consumer sees the reduced stream, keep a deadband smaller than the
-hysteresis of any alarm threshold on the same signal, and do not give a change filter to a point
-whose every reading is an occurrence (`meta.event.every`); the runtime logs a warning for the
-latter.
+The one-shot CLI `read` is not subject to the policy. The effective policies are in the capability
+descriptor (`reports`, §7). The runtime logs a warning for a change filter on a point whose every
+reading is an occurrence (`meta.event.every`). Keep a
+deadband smaller than the hysteresis of any alarm threshold on the same signal.
 
 Test vectors both SDKs run are in [test-vectors/report/](test-vectors/report/).
 
@@ -931,14 +775,9 @@ rule 7) always carries its source time. The time has the precision
 By default (`[connector] output = "single"`) a connector publishes one sample per reading, and the
 `ot-measurement` flow turns each one into a thin-edge measurement. With `output = "group"` the
 **SDK runtime** publishes the measurements itself, with many series per message, and samples only
-for the points a flow reads. This costs a fraction of the mapper CPU per reading, because a
-message carries hundreds of readings and no JavaScript runs for it. `"samples"` is accepted as a
-deprecated name of `"single"` and `"measurements"` as a deprecated name of `"group"`; the runtime
-logs a warning for either. Any other value of `output` is refused.
-
-The word *grouping* is used for putting several series into one measurement. *Batch* is reserved
-for sending several whole measurements in one request to the Cumulocity API, which this contract
-does not do.
+for the points a flow reads. `"samples"` is a deprecated name of `"single"` and `"measurements"` of
+`"group"`; the runtime logs a warning for either. Any other value is refused.
+[Grouped output](../measurement-output.md) has examples and advice.
 
 **Measurements.** A reading the reporting policy publishes becomes a series in a measurement on
 `te/device/<device>///m/<type>`, inside a **fragment**:
@@ -960,8 +799,7 @@ level that names one winning:
 5. the protocol id for the type, the **type** for the fragment, and the point id for the series
 
 At each level, `group` is the deprecated name of the type and the fragment together: it names both
-unless the level names them itself. A configuration that only uses `group` publishes what it did
-before `type` and `fragment` existed.
+unless the level names them itself.
 
 | Configuration | Topic | Body |
 | --- | --- | --- |
@@ -975,12 +813,11 @@ Only a `good` reading of a typed point with a number or a boolean becomes a seri
 string, a 64-bit integer carried as a string (§4.1) and a `raw` point never does.
 
 **Messages.** Every series that shares a device, a type and a message time goes into one message,
-with one entry per fragment, and a point appears at most once in a message: a second reading of
-it starts a new one, so no value is overwritten. Within a message the fragments appear in the
-order their first point is configured on the device, and each fragment's series in the order they
-were added. A message is split before its estimated Cumulocity size passes 15,000 bytes, the
-estimate being its thin-edge size (every fragment included) plus 12 bytes per series, which keeps
-it under the c8y mapper's 16,184-byte limit.
+with one entry per fragment. A point appears at most once in a message: a second reading of
+it starts a new one. Fragments appear in the order their first point is configured on the device,
+and each fragment's series in the order they were added. A message is split before its estimated
+Cumulocity size passes 15,000 bytes: its thin-edge size, every fragment included, plus 12 bytes per
+series. That keeps it under the c8y mapper's 16,184-byte limit.
 
 **Grouping policies.** `grouping.by` decides the message time, per point, merged key by key from
 `[connector]`, the device and the point like `report`:
@@ -991,38 +828,35 @@ it under the c8y mapper's 16,184-byte limit.
 | `"frame"`, with `window` (1 ms to 60 s) | Per layer: its first reading's time, moved to 1 ms after the previous layer's time when it is not later. | When the window ends, layer by layer. | None. A time moves by less than `window`, plus the 1 ms steps that keep it in order. |
 | `"sample"`, with `every` (100 ms to 1 h) | The sample time. | Every `every`: one series per point holding a good value, changed or not; with `aggregate`, one per aggregate over the period. | By design: readings superseded between two samples, unless an aggregate accounts for them. |
 
-Under `"frame"`, a point's first value in the window goes into the frame's layer 0, its second
-into layer 1, and so on, so a repeat never closes a message early and no value is overwritten.
-Layer times of one topic and policy strictly increase, across frames too, so a point's values
-keep their order when source times jitter. A reading that would open a 65th layer publishes the
-frame's layers at once and starts a new frame in the same window. A reading that arrives after the
-window ended opens a new frame.
-
-A `grouping` table that sets `by` and the other policy's duration is refused; a duration
-inherited from a level that chose another policy is ignored. Under `"sample"` a point is left out
-while it is stale — its device link is not `connected`, its push delivery failed its check, or its
-last reading was not `good` — so a sample never repeats a value the source no longer vouches for.
-A point raising an event per reading (`meta.event.every`) is published as under `"time"`.
-
-`batch`, with `group_by` in place of `by`, is the deprecated name of `grouping`, at every level
-and in point libraries. The runtime reads it as `grouping` and logs a warning; a level that sets
-both is refused.
+- Under `"frame"`, a point's first value in the window goes into the frame's layer 0, its second
+  into layer 1, and so on. Layer times of one topic and policy strictly increase, across frames too.
+  A reading that would open a 65th layer publishes the frame's layers at once and starts a new frame
+  in the same window. A reading that arrives after the window ended opens a new frame.
+- Under `"sample"` a point is left out while it is stale: its device link is not `connected`, its
+  push delivery failed its check, or its last reading was not `good`. A point raising an event per
+  reading (`meta.event.every`) is published as under `"time"`.
+- A `grouping` table that sets `by` and the other policy's duration is refused; a duration
+  inherited from a level that chose another policy is ignored.
+- `batch`, with `group_by` in place of `by`, is the deprecated name of `grouping`, at every level
+  and in point libraries. The runtime logs a warning for it; a level that sets both is refused.
 
 **Aggregates.** Under `"sample"`, `grouping.aggregate` names what each period publishes instead of
 the last value: one of `"mean"`, `"min"`, `"max"` or `"last"`, or a non-empty list of them without
-repeats. A table that sets `aggregate` without `by` chooses `"sample"` at its own level, so
-`grouping = { aggregate = "mean", every = "1s" }` is a complete policy; a table that sets
-`by = "time"` or `"frame"` with `aggregate` is refused, and an inherited `aggregate` the
-effective policy does not use is ignored. The aggregates are computed over the values the point
-held during the period, on the device clock, counting the value held when the period started
-from its start; a boolean counts as 1 or 0. `"mean"` is time-weighted: each value counts for the
-good time it held. `"min"` and `"max"` are the smallest and largest value held, and `"last"` the
-value held at the sample time. Time while the point is stale does not count, and a point with no
-good time in the period is left out. A string keeps the point's series name; a list publishes each
-aggregate as `<series>_<aggregate>`, each with the point's unit in the units message. An aggregate
-uses every good reading, so a point whose effective policy has both `aggregate` and a `report`
-policy is refused, as is a configuration in which a series of an aggregated point has the name of
-another series of its device, type and fragment.
+repeats.
+
+- A table that sets `aggregate` without `by` chooses `"sample"` at its own level. A table that sets
+  `by = "time"` or `"frame"` with `aggregate` is refused, and an inherited `aggregate` the
+  effective policy does not use is ignored.
+- Aggregates are computed over the values the point held during the period, on the device clock,
+  counting the value held when the period started from its start; a boolean counts as 1 or 0.
+  `"mean"` is time-weighted, `"min"` and `"max"` are the smallest and largest value held, and
+  `"last"` is the value held at the sample time. Stale time does not count, and a point with no good
+  time in the period is left out.
+- A single name keeps the point's series name; a list publishes each aggregate as
+  `<series>_<aggregate>`, each with the point's unit in the units message.
+- A point whose effective policy has both `aggregate` and a `report` policy is refused, as is a
+  configuration in which a series of an aggregated point has the name of another series of its
+  device, type and fragment.
 
 **Units.** The runtime publishes a measurement topic's units as a retained message on
 `<topic>/meta`, holding `{"<fragment>.<series>": {"unit": "<unit>"}}` for every series of the
@@ -1036,20 +870,17 @@ access. `sample = true` publishes them for any consumer, and `sample = false` pu
 sample of a reading that also became a series carries `"measured": true` (§5), which
 `ot-measurement` skips. Link status, the capability descriptor and commands are unchanged.
 
-**Flows.** `ot-alarm` and `ot-event` do not subscribe to measurements, so a message wakes no
-JavaScript. Their measurement-series modes (one series with a threshold, one series with an
-event on every change) are the separate flows `ot-alarm-series` and `ot-event-series`.
+**Flows.** `ot-alarm` and `ot-event` do not subscribe to measurements. Their measurement-series
+modes are the separate flows `ot-alarm-series` and `ot-event-series`.
 
-The runtime lists each device's effective output and grouping policy in the capability
-descriptor (`outputs`, §7). Test vectors both SDKs run are in
-[test-vectors/measurements/](test-vectors/measurements/).
+Each device's effective output and grouping policy is in the capability descriptor (`outputs`, §7).
+Test vectors both SDKs run are in [test-vectors/measurements/](test-vectors/measurements/).
 
 ### 5.6 Concurrent reads
 
 A connector reads its devices concurrently when its module allows it, and may send several
-requests to one device at once when the protocol allows it (OPC UA Reads). Throughput then
-follows the devices' round-trip times, not the sum of them. Writes, commands and method calls
-are not concurrent.
+requests to one device at once when the protocol allows it (OPC UA Reads). Writes, commands and
+method calls are not concurrent. [Concurrent reads](../concurrent-reads.md) has advice on budgets.
 
 **One read per device.** A device never has more than one read in flight. Its writes,
 commands and reconnects wait for its read in flight. The report policy (§5.3), measurement
@@ -1069,19 +900,17 @@ port it talks to (OPC UA, Modbus TCP, SNMP), the serial port (Modbus RTU), the C
 A module caps an endpoint whatever the configuration says: a serial bus and a CAN interface
 carry 1. A read takes one request of its endpoint's budget, waiting if none is free, then as
 many more as are free, up to what it can use; every device on an endpoint therefore makes
-progress. `max_inflight = 1` sends one request at a time to each endpoint, while devices on
-different endpoints are still read in parallel.
+progress.
 
 **Backoff.** An endpoint's budget in effect halves, to at least 1, when a request is answered
 with OPC UA `BadServerTooBusy` or `BadResourceUnavailable`, or times out while another request
 to the endpoint is in flight. After 20 successful requests at a reduced budget it grows by one,
 up to the configured budget. Each change is logged at `info`. A request refused as busy is
 sent again within the same call, at most 8 times and within `operation_timeout`; only then do
-its points fail. `BadTooManyOperations` is not a busy answer: a server returns it for a Read
-larger than it accepts. A timeout with no other request in flight is a link failure, as before.
+its points fail. `BadTooManyOperations` is not a busy answer. A timeout with no other request in
+flight is a link failure.
 
-The capability descriptor lists each endpoint with its devices and its budget (`endpoints`,
-§7).
+The capability descriptor lists each endpoint with its devices and its budget (`endpoints`, §7).
 
 ## 6. Command protocol
 
@@ -1159,41 +988,31 @@ Result (`status: "failed"`) — `reason` is free text; the Modbus wording here i
 
 ### 6.3 Management verbs (standard, SDK-provided)
 
-Beyond point I/O, every connector needs to be (re)configured at runtime: change a poll
-interval, adjust serial parameters, add a device, etc. Rather than inventing a bespoke
-operation per protocol (as the legacy Modbus plugin did with `c8y_ModbusConfiguration`,
-`c8y_SerialConfiguration`, `c8y_ModbusDevice`, `c8y_Coils`, `c8y_Registers`), the contract
-defines a small set of **protocol-neutral management verbs**. They are implemented once in the
-SDK runtime — it owns the connector configuration document — so every protocol module gets them
-for free without any extra code.
-
-A connector that uses the SDK runtime MUST advertise these verbs (and the `management` feature)
-in its capability descriptor (§7). All three follow the same `init → executing →
-successful/failed` state machine as `write`, but on the connector's **service** command topic:
+Three **protocol-neutral management verbs** reconfigure a connector at runtime. The SDK runtime
+implements them, so every module has them without extra code. A connector that uses the SDK runtime
+MUST advertise these verbs and the `management` feature in its capability descriptor (§7). They
+follow the state machine of §6.1, on the connector's **service** command topic:
 
 ```text
 te/device/main/service/<service>/ot/cmd/<verb>/<id>
 ```
 
 A management command changes one connector instance's configuration file, so it is addressed to
-that instance by its `service_name` rather than to a device topic that every instance of the
-protocol receives (§6.5); the affected device is named in the payload. A connector:
+that instance by its `service_name`, and the payload names the affected device. A connector:
 
 - MUST act on management verbs only on its own service command topic;
 - MUST reject (`failed`, naming the service topic in `reason`) a management verb received on the
   topic of a device it owns, and any other verb received on its service command topic;
-- MUST echo the request's `origin` (§6.4) into every transition, so a bridge can complete the
-  command on the entity it was issued for, which the service topic does not name.
+- MUST echo the request's `origin` (§6.4) into every transition.
 
 After a successful management command the runtime persists the updated configuration to disk and
-live-reloads the connector (re-validate, reconnect, reschedule) — no service restart is required.
-From then on the connector answers the device commands of the devices the new configuration
-defines (§6.5).
+live-reloads the connector (re-validate, reconnect, reschedule); no service restart is required.
+The [migration guide](../migration/migration-guide.md) maps the legacy Modbus operations to these
+verbs.
 
 #### `set-config` — patch connector configuration
 
-Applies a deep-merged patch to one section of the configuration document. Replaces
-`c8y_ModbusConfiguration` (poll/transmit rate) and `c8y_SerialConfiguration` (serial parameters).
+Applies a deep-merged patch to one section of the configuration document.
 
 Request (`status: "init"`):
 
@@ -1210,17 +1029,14 @@ Request (`status: "init"`):
   single device's fields (its `point` list is left untouched unless included).
 - `config` is deep-merged into the target section (objects merge recursively; scalars and arrays
   replace).
-- The runtime rejects (`failed`) a `connector` patch that sets `service_name` or `protocol`: the
-  service name is the address of the management commands themselves, and the protocol selects the
-  module. Both change only by editing the configuration file and restarting the connector.
-- The runtime rejects (`failed`) a patch that produces an invalid configuration.
+- The runtime rejects (`failed`) a patch that produces an invalid configuration, and a `connector`
+  patch that sets `service_name` or `protocol`. Those change only by editing the configuration file
+  and restarting the connector.
 
 #### `define-device` — add or replace a device
 
-Inserts a device (transport + points) into the configuration, or replaces an existing device with
-the same `name`. Replaces `c8y_ModbusDevice` together with the point definitions that
-`c8y_Coils`/`c8y_Registers` used to stage. Child-device registration in the cloud is then handled
-by the existing registration flow when the device link comes up.
+Inserts a device into the configuration, or replaces the whole entry of an existing device with the
+same `name`.
 
 Request (`status: "init"`):
 
@@ -1239,10 +1055,9 @@ Request (`status: "init"`):
 }
 ```
 
-The `device` object uses the same shape as a `[[device]]` entry in the configuration file (note
-the point list key is `point`, matching the file's `[[device.point]]`). It replaces the whole
-entry, so a `define-device` for a device switched off with `enabled = false` (§3.3) switches it
-back on unless the new entry sets `enabled = false` as well.
+The `device` object has the shape of a `[[device]]` entry in the configuration file, with the point
+list under `point`. Replacing a device switched off with `enabled = false` (§3.3) switches it back
+on unless the new entry sets `enabled = false` as well.
 
 #### `remove-device` — delete a device
 
@@ -1254,12 +1069,9 @@ Removes the named device (and its points) from the configuration and disconnects
 
 ### 6.4 The `write-batch` verb (standard, SDK-provided)
 
-A parameter set edited in a cloud UI, a recipe download, or a setpoint change that spans several
-registers must update *several points as one request*. Rather than have every requester fan out
-N `write` commands and reassemble their results, the SDK runtime implements `write-batch` once,
-on top of the module's `write`: the writes are executed **sequentially, in request order**, and
-the batch **stops at the first failure** (later points are left untouched). The runtime advertises
-the verb for every module that implements `write`.
+`write-batch` updates several points of a device with one request. The SDK runtime implements it on
+top of the module's `write` and advertises it for every module that implements `write`. The writes
+are executed **sequentially, in request order**, and the batch **stops at the first failure**.
 
 Request (`status: "init"`):
 
@@ -1274,23 +1086,15 @@ Request (`status: "init"`):
 }
 ```
 
-Each entry follows the `write` request rules (`value` for typed points, `raw` for raw points). An
-empty `writes` array is rejected (`failed`), so a malformed request cannot succeed without touching
-the device.
+Each entry follows the `write` request rules (§6.2). The runtime checks the whole batch **before
+writing anything**: an empty `writes` array is rejected (`failed`), and an entry without a `point`,
+or with neither `value` nor `raw`, refuses the batch (`failed`, `"results": []`, no `executing`)
+with a reason naming the entry, for example ``writes[1] has no `point` ``.
 
-The runtime checks the whole batch **before writing anything**: an entry without a `point`, or
-with neither `value` nor `raw`, refuses the batch (`failed`, `"results": []`, no `executing`),
-with a reason naming the entry, for example ``writes[1] has no `point` ``. A batch is never
-half-applied because of a malformed entry; only a write the device or module rejects can stop it
-part way.
-
-A request MAY carry an `origin` object: opaque correlation data the requester attaches. The
-connector MUST NOT interpret it, and MUST echo it verbatim into every transition it publishes
-for that command (`write` and `write-batch` alike). The topic is retained and holds exactly one
-message, so the result *overwrites* the request — without the echo, a consumer that starts or
-restarts afterwards replays the terminal state alone and has lost what the request said. That is
-what lets a flow still tell which parameter set (§5.2) an acknowledged write belongs to, rather
-than guessing and retaining a fragment under a name no definition matches.
+A request MAY carry an `origin` object: opaque correlation data. The connector MUST NOT interpret
+it, and MUST echo it verbatim into every transition it publishes for that command, whatever the
+verb. The result overwrites the request on the retained topic, so a consumer that starts afterwards
+knows what was asked only from the echo.
 
 Transitions: `executing` carries `points` (the ids about to be written); the terminal message
 carries `results`, one entry per *attempted* write in order:
@@ -1315,33 +1119,27 @@ long as it keeps these semantics.
 
 ### 6.5 Command ownership
 
-Several connector instances may share a broker — one process running a directory of
-configurations starts one instance per file, and further processes may run alongside it — and
-every instance of a protocol subscribes to the device command topics of the whole protocol
-(`te/device/+/ot/<protocol>/cmd/+/+`). Each command must still be acted on by exactly one of them.
-The command topic is retained and holds one message, so a second responder's transitions
-overwrite the first's: a fast `failed` ("unknown device") from an instance that does not own the
-device would replace the real result of the instance that does.
+Several connector instances may share a broker, and every instance of a protocol subscribes to the
+device command topics of the whole protocol (`te/device/+/ot/<protocol>/cmd/+/+`). Each command must
+be acted on by exactly one of them, because a second responder would overwrite the first's result on
+the retained topic.
 
 - A connector MUST act on a device command only when `<device>` is a device its current
   configuration defines, and MUST NOT publish anything for a command addressed to any other
-  device — not even `failed`, since it cannot know whether another instance owns that device. A
-  command for a device no connector owns therefore stays at `init`; a requester needs its own
-  timeout for that case.
+  device, not even `failed`. A command for a device no connector owns therefore stays at `init`; a
+  requester needs its own timeout for that case.
 - Ownership follows the live configuration: a device added or removed by a management verb
   (§6.3) is answered, or no longer answered, as soon as the change is applied.
-- Management commands are addressed to one instance by its service name (§6.3).
 - A device MUST be defined by at most one instance per protocol on a broker, and every instance
   MUST have a unique `service_name`. An SDK runtime starting a directory of configurations warns
   about both.
 
 #### Other verbs
 
-`write` is the only point-I/O verb a conformant connector MUST support (for writable points), and
-SDK-based connectors additionally provide `write-batch` and the three management verbs above. A
-connector whose protocol has callable operations MAY support `call-method` (§6.6). Connectors MAY
-support further verbs (e.g. `read-now`, `rescan`); any such verb MUST be declared in the capability
-descriptor (§7) and documented in the connector spec.
+`write` is the only point-I/O verb a conformant connector MUST support (for writable points);
+SDK-based connectors add `write-batch` and the management verbs. Connectors MAY support
+`call-method` (§6.6) and further verbs (e.g. `read-now`, `rescan`). Any such verb MUST be declared in
+the capability descriptor (§7) and documented in the connector spec.
 
 ### 6.6 The `call-method` verb (standard, optional)
 
@@ -1384,11 +1182,9 @@ The descriptor's `methods` (§7) lists the methods a connector can call, for ins
 ]
 ```
 
-On thin-edge.io the `ot-registration` flow turns it into the `ot_call_method` command capability
-of each device that has methods, a retained `{"methods":[...]}` on
-`te/device/<device>///cmd/ot_call_method` listing the same entries without `device`, so the cloud
-mapper routes method calls to the device; the command flows forward `ot_call_method` to
-`call-method`.
+The `ot-registration` flow turns it into the retained `ot_call_method` command capability of each
+device that has methods, `{"methods":[...]}` on `te/device/<device>///cmd/ot_call_method`, with the
+same entries without `device`. The command flows forward `ot_call_method` to `call-method`.
 
 ## 7. Capability model
 
@@ -1443,32 +1239,32 @@ same fields with its own values (and typically `"subscribe": true`):
 | `command_verbs` | Verbs accepted on `cmd/<verb>`. MUST include `write` if any point is writable; SDK-based connectors also list `write-batch` (§6.4) and the management verbs (§6.3), and a connector that calls methods lists `call-method` (§6.6). |
 | `features` | Optional capability tags: `polling`, `subscribe`, `bitfield`, `string`, `bulk_read`, … |
 | `subscribe` | Whether the connector supports event-driven (push) reads in addition to polling. |
-| `point_labels` | The human-readable `name`/`description` of the configured points (§3.1), so a consumer can show something friendlier than the point id. Only points declaring one of them appear, and each entry carries only the fields it declares — **no entry means the id is the label**, so a configuration that labels nothing adds nothing here. Unlike the fields above, this describes the *configuration* rather than the connector's abilities; it lives here because it is static per point, which makes one retained message the right place for it and a per-sample echo the wrong one (§5 samples are a time series). |
-| `parameter_keys` | The configured points that name their own key inside their parameter sets (`meta.parameter.key`, §5.2), with the key and any `set` / `group` exactly as configured — so a key of the form `<set>.<key>` names its set too. Also every literal parameter (`meta.parameter.fragment`, §5.2), as `{ device, point, fragment }` with the fragment as configured. A consumer learns from it which point a key or fragment belongs to before the point samples — after a restart, since samples are not retained, and for a write-only point, which never samples. Only points naming a key or a fragment appear, so a configuration naming neither adds nothing here. Like `point_labels`, this describes the configuration. |
-| `methods` | Every configured `"call_method"` point (§3.1), labelled or not, with its `name` / `description` when it declares them and its `address` exactly as configured: which methods a device has, what their arguments are (in the address, as the connector spec defines it) and which node each one calls. Methods never sample, so nothing else announces them. Absent when no point is a method. Like `point_labels`, this describes the configuration. |
-| `reports` | The reporting policies (§5.3): `default` is `[connector] report`, `devices` lists each device declaring a `report`, and `points` lists the **effective** (merged) policy of each point whose policy differs from its device's. A point's policy is its `points` entry if it has one, otherwise its device's entry merged over `default`. Absent when no `report` is configured. Like `point_labels`, this describes the configuration. |
-| `outputs` | Grouped output (§5.5): one entry per device, `{ device, output, grouping }`, with the `output` (`"single"` or `"group"`, also for a configuration that uses a deprecated name) and the device's merged `grouping` table, `by` filled in. A point's own `grouping` is in the configuration only. Absent for a connector in single output that sets no `grouping`. Like `point_labels`, this describes the configuration. |
-| `endpoints` | Concurrent reads (§5.6): one entry per endpoint, `{ endpoint, devices, max_inflight }`, with the devices on it and its budget of requests in flight after the module's cap. The budget in effect after a backoff is logged, not listed here. Like `point_labels`, this describes the configuration. |
+
+The other fields describe the *configuration* rather than the connector build:
+
+| Field | Meaning |
+| --- | --- |
+| `point_labels` | The `name`/`description` (§3.1) of the points declaring one of them, each entry with only the fields it declares. No entry means the id is the label. |
+| `parameter_keys` | The points naming their own key (`meta.parameter.key`, §5.2), with the key and any `set` / `group` exactly as configured, and every literal parameter, as `{ device, point, fragment }`. A consumer learns from it which point a key or fragment belongs to before the point samples, and for a write-only point, which never does. Lists only points naming a key or a fragment. |
+| `methods` | Every `"call_method"` point (§3.1), with its `name` / `description` when declared and its `address` exactly as configured. Methods never sample, so nothing else announces them. Absent when no point is a method. |
+| `reports` | The reporting policies (§5.3): `default` is `[connector] report`, `devices` lists each device declaring a `report`, and `points` lists the **effective** (merged) policy of each point whose policy differs from its device's. A point's policy is its `points` entry if it has one, otherwise its device's entry merged over `default`. Absent when no `report` is configured. |
+| `outputs` | Grouped output (§5.5): one entry per device, `{ device, output, grouping }`, with the `output` (`"single"` or `"group"`, also for a configuration that uses a deprecated name) and the device's merged `grouping` table, `by` filled in. A point's own `grouping` is in the configuration only. Absent for a connector in single output that sets no `grouping`. |
+| `endpoints` | Concurrent reads (§5.6): one entry per endpoint, `{ endpoint, devices, max_inflight }`, with its budget after the module's cap. The budget in effect after a backoff is logged, not listed here. |
 
 Tooling and the conformance suite use the descriptor to decide which tests apply.
 
-The descriptor is retained, so it MUST be republished whenever something it reports changes.
-Everything except `point_labels`, `parameter_keys`, `methods`, `reports`, `outputs` and `endpoints` is a property of the connector build and so
-is published once at startup; those six follow the configuration, and a connector MUST therefore republish
-the descriptor after a management command (§6.3) changes it — a retained message describing the
-configuration as it was at startup is worse than none. Note also that labelling every point of
-a large list has a size: two hundred fully labelled points add on the order of ten kilobytes to
-this one message. That is paid once per (re)publish, not per sample, which is the reason the
-labels live here rather than in the sample envelope.
+The descriptor is retained, so it MUST be republished whenever something it reports changes. The
+fields of the first table are published once at startup; those of the second follow the
+configuration, so a connector MUST republish the descriptor after a management command (§6.3)
+changes them.
 
 ## 8. Status and health
 
 - The connector MUST publish a retained service health message to
   `te/device/main/service/<service>/status/health` with at least
   `{"status":"up"|"down","time":"<rfc3339>"}` on startup and on health changes, following
-  the thin-edge service health convention. Health is retained at QoS 1. The MQTT last will is
-  the same `down` message; since the broker sends it later, its `time` is when the session
-  started.
+  the thin-edge service health convention, at QoS 1. The MQTT last will is the same `down` message;
+  its `time` is when the session started.
 - For each device, the connector SHOULD publish a retained link-status message to
   `te/device/<device>/ot/<protocol>/status/link`:
 
@@ -1477,42 +1273,20 @@ labels live here rather than in the sample envelope.
     "since": "2026-05-30T09:59:00.000Z" }
   ```
 
-  `type` is the device's declared type (§3.1), present when it has one: the message is retained
-  and published before any sample, which is what lets a consumer name the device's parameter
-  sets (§5.2) and its thin-edge entity type from the start — including for a device whose
-  parameters are all write-only and therefore never sampled.
+| Field | Meaning |
+| --- | --- |
+| `status` | `connected`, `degraded` or `disconnected`, as defined below. |
+| `type` | The device's type (§3.1), when it has one. Published before any sample, so a consumer can name the parameter sets (§5.2) of a device that never samples. |
+| `points` | The id of every configured point, in configuration order. A consumer keeping state per point learns from it that a point was *removed*. SDK runtimes always include it; a consumer MUST read a status without it as saying nothing about the points. Device names are unique only within one connector, so a consumer keeps the list per device *and* protocol. |
+| `meta` | The device's free-form `meta` table, verbatim, when configured. The connector never interprets it. The registration flow reads `meta.registration.device_marker`: a fragment name to mark the device with instead of the flow's default (`c8y_IsDevice`), or `false` for no marker. The alarm flow reads `meta.alarm`: an alarm on the device's connection, declared like a point's and evaluated on `status`. |
+| `since` | When the device entered that status; always present. Publishing the same status again keeps it. A restart of the connector starts a new one. |
+| `reason` | Why the device is not `connected`: the error of the failed connect or read. Always present with `degraded` and `disconnected`, absent with `connected`. Its wording depends on the protocol library, so a consumer MUST NOT match on it. |
 
-  `points` lists the id of every point configured on the device, in configuration order. The
-  link status is republished whenever the configuration changes (a management command, a
-  reload, a restart), so this is how a consumer keeping state per point — the parameter twin
-  (§5.2) — learns that a point was *removed*: missing samples cannot say it, since a write-only
-  point is never sampled. SDK runtimes always include it. A consumer MUST read a status without
-  it as saying nothing about the points, not as a device that has none. The list makes the
-  message grow with the device — roughly the length of each id plus three bytes, so a
-  few-hundred-point device passes 10 KiB — and an MQTT client with a small default packet limit
-  must have it raised (the Rust runtime allows 1 MiB). Device names are unique only within one
-  connector, so a consumer keeps the list per device *and* protocol.
+The link status is republished whenever the configuration changes (a management command, a reload, a
+restart) and to a broker that lost its retained messages.
 
-  `meta` is the device's free-form `meta` table, verbatim, present when the configuration
-  declares one. Like a point's `meta` in a sample, the connector never interprets it; it carries
-  per-device hints for flows. The registration flow reads `meta.registration.device_marker`: a
-  fragment name marks the device with that fragment instead of the flow's default
-  (`c8y_IsDevice`), and `false` publishes no marker for the device. The alarm flow reads
-  `meta.alarm`: an alarm on the device's connection, declared like a point's and evaluated on
-  `status`.
-
-  `status` is one of `connected`, `degraded` and `disconnected`, as defined below.
-
-  `since` is when the device entered that status, and is always present. Publishing the same
-  status again (after a configuration change, or to a broker that lost its retained messages)
-  keeps it, so a consumer can tell how long a device has been down from the latest message
-  alone. A restart of the connector starts a new one: the connector does not know how long the
-  status held before.
-
-  `reason` says why the device is not `connected`: the error of the failed connect or read. It
-  is always present with `degraded` and `disconnected`, and absent with `connected`. It is text
-  for a person to read, and its wording depends on the protocol library, so a consumer MUST NOT
-  match on it.
+The message grows with the point list (a few hundred points pass 10 KiB), so an MQTT client with a
+small default packet limit must have it raised.
 
 #### Link status on a lost connection
 
@@ -1522,27 +1296,22 @@ samples whichever runtime a gateway runs:
 1. **A transport failure** (a read, heartbeat read or push check that fails at the transport)
    takes a `connected` device to `degraded`, and puts it on the reconnect schedule: first after
    1 s, doubling to 60 s. `disconnected` means only that a connect or reconnect attempt failed,
-   one that `operation_timeout` (§8.1) cut off included. So the devices of a server that stops
-   are `degraded` as soon as the failure shows, and `disconnected` about a second later, once the
-   first reconnect is refused; an attempt that gets no answer at all fails only at its timeout.
-   Only the runtime reconnects: a protocol library that retries a lost connection by itself has
-   that switched off, since it would hide the loss and add its own delays.
-   A poll pass in which every point comes back `bad` counts as a transport failure too (some
-   modules report a dead transport that way), unless the device has live push delivery: that
-   shows the transport works, and a reconnect would only tear it down. Such a device is
-   `degraded` and nothing more.
-2. **While a reconnect is pending** the device is not polled and gets no heartbeat reads: its
-   transport is what failed. Its due points are read once the reconnect succeeds.
+   one that `operation_timeout` (§8.1) cut off included. Only the runtime reconnects: a protocol
+   library's own reconnect is switched off.
+   A poll pass in which every point comes back `bad` counts as a transport failure too, unless the
+   device has live push delivery, which shows the transport works: such a device is `degraded` and
+   is not reconnected.
+2. **While a reconnect is pending** the device is not polled and gets no heartbeat reads. Its due
+   points are read once the reconnect succeeds.
 3. **Bad samples:** a read that failed at the transport still publishes its points `bad`
    (§5.1). After a link lost part-way through a pass, the points not yet read publish nothing,
    and the points read before do not keep the device `connected`. A request that gets no answer
    is such a failure; an error the device answers with (a Modbus exception, an OPC UA status of
    one node) is not, and costs only its own point.
-4. **After a reconnect** the device stays `degraded` until a healthy read (one good sample, or
-   for a push-only device a live subscription). That read publishes `connected` and resets the
-   backoff. A reconnect whose next read fails again waits for the next attempt, a doubled
-   backoff later, so a device whose connects succeed while its reads fail stays `degraded`
-   instead of flapping. A device that was `disconnected` stays that way until then too.
+4. **After a reconnect** the device keeps its status, `degraded` or `disconnected`, until a healthy
+   read (one good sample, or for a push-only device a live subscription). That read publishes
+   `connected` and resets the backoff. A reconnect whose next read fails again waits for the next
+   attempt, a doubled backoff later.
 5. **A dead subscription** on a device that also has polled points does not change the link,
    which the polls judge: the device keeps being polled and is re-subscribed. A push-only
    device's link is judged by its subscription, as rule 1 says. Where an open transport says
@@ -1550,17 +1319,14 @@ samples whichever runtime a gateway runs:
    module counts the subscription as live once it has delivered something: a device that stays
    silent after it was first connected is `degraded` after a short grace period. Where silence
    is normal (a device with only SNMP traps), it is live while the module's listener runs. The
-   connector spec says which applies. If the connection went with the
-   subscription, rule 1 applies.
+   connector spec says which applies. If the connection went with the subscription, rule 1 applies.
 6. **A device with nothing to read** (only write-only points and methods, §3.1) has no read to
-   wait for: a reconnect that succeeds publishes `connected`. No failed read shows that its
-   connection is gone, so a module whose library knows (OPC UA) is asked on every tick, and a
-   lost connection follows rule 1. With any other module its status stays as it was, and only
-   its writes fail.
+   wait for: a reconnect that succeeds publishes `connected`. A module whose library knows that the
+   connection is gone (OPC UA) is asked on every tick, and a lost connection follows rule 1. With
+   any other module its status stays as it was, and only its writes fail.
 7. **Each device on its own.** A device's status, backoff and `operation_timeout` are its own,
-   at startup and after a reload too: one that cannot be reached is `disconnected` and the
-   others are `connected`. Devices are connected one after another, so one that does not answer
-   delays those after it by at most its connect timeout. A module whose devices share one bus
+   at startup and after a reload too. Devices are connected one after another, so one that does not
+   answer delays those after it by at most its connect timeout. A module whose devices share one bus
    (CANopen, PROFIBUS) may connect them with one call; its failure then counts for each.
 
 The C and Rust runtimes pin this with the same sequences (impl/c/tests/link_model.c,
@@ -1569,21 +1335,18 @@ against a stopped server.
 
 ### 8.1 Liveness
 
-A connector that *hangs* is worse than one that fails: a protocol call which never returns
-blocks the loop that publishes samples, health and link status, so the device goes silent with
-nothing logged and nothing in the cloud marking it unhealthy. An SDK-based connector is
-therefore bounded on two levels, both configured in `[connector]`:
+A protocol call that never returns would silence samples, health and link status with nothing
+logged. An SDK-based connector is therefore bounded on two levels, both configured in `[connector]`:
 
 | Setting | Default | Effect |
 | --- | --- | --- |
-| `operation_timeout` | `30s` | Upper bound on one protocol-module call (read batch, write, connect, subscribe). Exceeding it is reported as an ordinary transport error, so the `degraded` link and reconnect-with-backoff handling of §8 applies; a connect or reconnect it cuts off is a failed attempt, so it publishes `disconnected`. Must be greater than zero. |
-| `stall_timeout` | `120s` | How long the loop may make no progress before the connector is considered wedged, cancelled and restarted. The MQTT last will then marks the service `down`, so the outage is visible. Must exceed `operation_timeout`; `0` disables it. |
+| `operation_timeout` | `30s` | Upper bound on one protocol-module call (read batch, write, connect, subscribe). Exceeding it is an ordinary transport error, handled as in §8; a connect or reconnect it cuts off is a failed attempt, so it publishes `disconnected`. Must be greater than zero. |
+| `stall_timeout` | `120s` | How long the loop may make no progress before the connector is cancelled and restarted. The MQTT last will then marks the service `down`. Must exceed `operation_timeout`; `0` disables it. |
 
-A connector SHOULD additionally bound its own protocol requests (the Modbus module's
-`connection.request_timeout_s`, the OPC UA module's `connection.request_timeout_s`): failing one
-request fast keeps the poll cycle on schedule, where the runtime's bound is a backstop that
-treats the whole batch as failed. The conformance suite checks this behaviour with a peer that
-accepts the connection and answers nothing (check B5, silent peer).
+A connector SHOULD additionally bound its own protocol requests (the Modbus and OPC UA modules'
+`connection.request_timeout_s`), which keeps the poll cycle on schedule where the runtime's bound
+fails the whole batch. The conformance suite checks this with a peer that accepts the connection and
+answers nothing (check B5, silent peer).
 
 ## 9. Timestamps, encoding and ordering
 
