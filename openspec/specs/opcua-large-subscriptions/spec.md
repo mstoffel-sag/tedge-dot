@@ -1,7 +1,8 @@
 # opcua-large-subscriptions Specification
 
 ## Purpose
-TBD - created by archiving change load-test-performance. Update Purpose after archive.
+How the OPC UA connector subscribes and reads devices with thousands of points within the
+limits of servers and clients.
 ## Requirements
 ### Requirement: Monitored items are created in batches
 The OPC UA connector SHALL create a device's monitored items in requests of at most 500 items

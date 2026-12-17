@@ -1,7 +1,8 @@
 # push-sampling-interval Specification
 
 ## Purpose
-TBD - created by archiving change opcua-sampling-interval. Update Purpose after archive.
+The `sampling_interval` setting: how often the source samples a point delivered by push,
+separate from the poll interval, and what the OPC UA connector requests from the server for it.
 ## Requirements
 ### Requirement: Declared sampling interval
 A connector configuration SHALL accept an optional `sampling_interval` key, a duration string,
