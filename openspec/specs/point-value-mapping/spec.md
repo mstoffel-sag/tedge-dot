@@ -1,7 +1,8 @@
 # point-value-mapping Specification
 
 ## Purpose
-TBD - created by archiving change point-value-mapping. Update Purpose after archive.
+The `map` table of a point: converting a value between the device's representation and the one
+its samples and writes carry, with the same rules in both SDKs.
 ## Requirements
 ### Requirement: Declared value map
 A connector configuration SHALL accept an optional `map` table on a point, both inline and in a
@@ -102,7 +103,7 @@ watchdog.
 
 #### Scenario: No catch-all
 - **WHEN** a point's map has only `cases = [{ eq = 0, to = "off" }]` and reads `3`
-- **THEN** it publishes a `bad` sample with `error = "point <id>: no mapping for value 3"` and `source_value = 3`, and the device's link stays `up`
+- **THEN** it publishes a `bad` sample with `error = "point <id>: no mapping for value 3"` and `source_value = 3`, and the device's link stays `connected`
 
 ### Requirement: Map validation
 The SDK SHALL reject a configuration, at startup and on reload (keeping the running

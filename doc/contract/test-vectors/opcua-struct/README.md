@@ -6,7 +6,7 @@ that value into a sample. Both OPC UA connectors run every vector in their unit 
 Rust connector (`impl/rust/crates/connector-opcua/src/structure.rs`) and the C connector
 (`impl/c/connectors/opcua/structure.c`). The vectors are how the two decoders are kept
 identical, messages included. The behaviour is specified in
-`openspec/changes/opcua-custom-datatypes` and in the OPC UA connector spec.
+`openspec/specs/opcua-structured-values` and in the OPC UA connector spec.
 
 ## Generating
 

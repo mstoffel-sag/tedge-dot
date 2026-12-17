@@ -1,7 +1,8 @@
 # literal-parameters Specification
 
 ## Purpose
-TBD - created by archiving change literal-parameters. Update Purpose after archive.
+Parameters published as a twin fragment of their own (`meta.parameter.fragment`) instead of as
+a key in a parameter set, from the configuration to the cloud definition and back to a write.
 ## Requirements
 ### Requirement: Declaring a literal parameter
 A connector configuration SHALL accept `meta.parameter.fragment`, a string naming a twin fragment

@@ -1,7 +1,9 @@
 # c-runtime-push-delivery Specification
 
 ## Purpose
-TBD - created by archiving change load-test-performance. Update Purpose after archive.
+How the C runtime delivers pushed values with many points: its passes cost only what is due,
+its main loop keeps up with the fastest pushed point, and values pushed right after a subscribe
+are not lost.
 ## Requirements
 ### Requirement: Reporting pass visits only points with a policy
 The C runtime's reporting pass SHALL read the monotonic clock once per pass and SHALL visit only

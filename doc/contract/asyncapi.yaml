@@ -1,14 +1,15 @@
 asyncapi: 3.0.0
 info:
   title: thin-edge.io OT Connector Contract
-  version: 0.1.0
+  version: 0.6.0
   description: >
     MQTT interface exposed by a `tedge-dot` instance. A connector publishes
     protocol-neutral "sample" envelopes for the points it reads, advertises its
     capabilities and health, exposes per-device link status, and accepts commands
     (primarily writes) via a retained request/result state machine. thin-edge.io flows
     consume samples and transform them into the standard `te/device/<device>///m|e|a/...`
-    data model. See ot-connector-contract.md for the normative description.
+    data model; in grouped output (contract §5.5) the connector publishes the measurements
+    itself. See ot-connector-contract.md for the normative description.
   license:
     name: Apache-2.0
 
@@ -32,11 +33,35 @@ channels:
       Sample:
         $ref: '#/components/messages/Sample'
 
+  measurement:
+    address: 'te/device/{device}///m/{type}'
+    description: >
+      A thin-edge measurement with many series, published by the connector in grouped output
+      only (contract §5.5). Not retained.
+    parameters:
+      device: { description: thin-edge device entity id segment }
+      type: { description: measurement type }
+    messages:
+      Measurement:
+        $ref: '#/components/messages/Measurement'
+
+  measurementUnits:
+    address: 'te/device/{device}///m/{type}/meta'
+    description: >
+      Retained units of a measurement topic's series, in grouped output only (contract §5.5).
+      An empty message clears them.
+    parameters:
+      device: { description: thin-edge device entity id segment }
+      type: { description: measurement type }
+    messages:
+      MeasurementUnits:
+        $ref: '#/components/messages/MeasurementUnits'
+
   capabilities:
     address: 'te/device/main/service/{service}/ot/capabilities'
-    description: Retained capability descriptor published on startup.
+    description: Retained capability descriptor, published on startup and when what it reports changes.
     parameters:
-      service: { description: connector service name, default tedge-dot }
+      service: { description: connector service name, default tedge-dot-<protocol> }
     messages:
       Capabilities:
         $ref: '#/components/messages/Capabilities'
@@ -101,6 +126,16 @@ operations:
     channel: { $ref: '#/channels/sample' }
     summary: Flows consume read results and transform them.
 
+  publishMeasurement:
+    action: send
+    channel: { $ref: '#/channels/measurement' }
+    summary: Connector publishes a grouped measurement.
+
+  publishMeasurementUnits:
+    action: send
+    channel: { $ref: '#/channels/measurementUnits' }
+    summary: Connector publishes the units of a measurement topic.
+
   publishCapabilities:
     action: send
     channel: { $ref: '#/channels/capabilities' }
@@ -144,6 +179,31 @@ components:
       contentType: application/json
       payload:
         $ref: './schemas/sample.schema.json'
+    Measurement:
+      name: Measurement
+      title: Grouped measurement
+      contentType: application/json
+      payload:
+        type: object
+        required: [time]
+        properties:
+          time: { type: string, format: date-time }
+        additionalProperties:
+          description: A fragment, holding its series.
+          type: object
+          additionalProperties: { type: number }
+    MeasurementUnits:
+      name: MeasurementUnits
+      title: Units of a measurement topic
+      contentType: application/json
+      payload:
+        type: object
+        description: Keyed by "<fragment>.<series>".
+        additionalProperties:
+          type: object
+          required: [unit]
+          properties:
+            unit: { type: string }
     Capabilities:
       name: Capabilities
       title: Capability descriptor

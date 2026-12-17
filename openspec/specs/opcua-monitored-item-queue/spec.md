@@ -1,7 +1,8 @@
 # opcua-monitored-item-queue Specification
 
 ## Purpose
-TBD - created by archiving change load-test-performance. Update Purpose after archive.
+The `queue_size` setting of the OPC UA connector: how many changes the server keeps for a
+monitored item between two publishes.
 ## Requirements
 ### Requirement: Declared queue size
 The OPC UA connector SHALL accept an optional `queue_size` key in `[connection]`, in
