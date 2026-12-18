@@ -15,7 +15,8 @@ import type { Draft } from '../shared/drafts';
 import { type VersionChanges, installedOf, versionChanges } from '../shared/file-changes';
 import { type FileCheckOptions, checkFile } from '../shared/file-checks';
 import { declaresConnectionAlarm } from '../shared/connection-alarm';
-import { deviceNameClashes, effectiveServiceName, offlineSince, serviceNameClash, versionWarnings } from '../shared/gateway-checks';
+import { packagedLibraries } from '../shared/libraries';
+import { declaresFirstLibrary, deviceNameClashes, effectiveServiceName, offlineSince, serviceNameClash, versionWarnings } from '../shared/gateway-checks';
 import { type GatewayFile, draftIsInstalled, readsOnDiscard } from '../shared/gateway-files';
 import { type Confirmation, type InstallResult, type Step, followPending, install } from '../shared/install-flow';
 import { measurementChanges } from '../shared/measurement-changes';
@@ -36,6 +37,9 @@ type View = 'form' | 'toml' | 'changes' | 'history';
 
 /** How long a step may run before the pane says that it waits for the gateway, in milliseconds. */
 const SLOW_AFTER = 15_000;
+
+/** The libraries the packages install, which need no declaring. */
+const PACKAGED = packagedLibraries();
 
 /**
  * The selected file of a gateway's OT connectors tab: its status, path and service, the editor's
@@ -642,10 +646,8 @@ export class FilePaneComponent {
   });
   readonly versionNotes = computed(() => {
     const f = this.file().file;
-    const first =
-      f.kind === 'library' &&
-      this.file().status.kind === 'new' &&
-      !this.files.files().some(o => o.file.kind === 'library' && o.file.protocol === f.protocol && o.status.kind !== 'new');
+    const onTab = this.files.files().map(o => ({ file: o.file, isNew: o.status.kind === 'new' }));
+    const first = declaresFirstLibrary(f, this.checks().config, onTab, PACKAGED);
     return versionWarnings(this.device(), { firstLibraryOfProtocol: first, connectionAlarm: f.kind === 'connector' && declaresConnectionAlarm(this.checks().config) });
   });
   /** The file a change was uploaded from. */
