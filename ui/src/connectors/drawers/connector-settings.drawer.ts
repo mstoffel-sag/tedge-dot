@@ -6,7 +6,7 @@ import { groupingOf } from '../../generated/batch';
 import { SCHEMA, getAt, protocolInfo, type Config } from '../../generated/config-builder';
 import { OUTPUTS, POLICIES } from '../../generated/form-options';
 import { withProtocol } from '../../shared/form-model';
-import { pairError, pairOf, securityPairs, switchDefaultPair } from '../../shared/opcua-security';
+import { pairError, pairHint, pairOf, securityPairs, switchDefaultPair } from '../../shared/opcua-security';
 import { type LeftPolicies, switchGroupBy } from '../../shared/transmit';
 import { FORM_COLUMNS, FormFieldComponent, FormInputComponent, FormShapeComponent, FormState, type InputOption, PROTOCOL_OPTIONS } from '../form-parts';
 import { TransmitComponent } from '../points/transmit.component';
@@ -76,7 +76,8 @@ const SECURITY_KEYS = ['security_policy', 'security_mode', 'allow_deprecated_sec
               kind="choice"
               [options]="pairs"
               [value]="pair()"
-              [placeholder]="'None' | translate"
+              [placeholder]="'Not set' | translate"
+              [hint]="pairHint() | translate"
               [error]="pairError()"
               [columns]="columns"
               (valueChange)="setPair($any($event))"
@@ -94,7 +95,7 @@ const SECURITY_KEYS = ['security_policy', 'security_mode', 'allow_deprecated_sec
         fold="/connector/advanced"
         [defaultOpen]="advancedOpen()"
         [description]="advancedOpen() ? 'Open because a value is set' : ''"
-        [summary]="'Output, requests in flight, MQTT broker, timeouts'"
+        [summary]="'Output, requests in flight, MQTT broker, timeouts, measurement names'"
       >
         <tdot-field path="/connector/output" [label]="'Output' | translate" kind="choice" [options]="outputs()" />
         <tdot-field path="/connector/max_inflight" [label]="'Requests in flight per device' | translate" kind="integer" [placeholder]="'4'" />
@@ -108,6 +109,12 @@ const SECURITY_KEYS = ['security_policy', 'security_mode', 'allow_deprecated_sec
           <tdot-field path="/connector/measurement/type" [label]="'Measurement type' | translate" [placeholder]="protocol()" />
           <tdot-field path="/connector/measurement/fragment" [label]="'Measurement fragment' | translate" [hint]="'Empty: the type' | translate" />
           <tdot-field path="/connector/measurement/point_separator" [label]="'Point separator' | translate" [hint]="'Empty: off' | translate" />
+          <tdot-field path="/connector/measurement/series" [label]="'Measurement series' | translate" [hint]="'Empty: the point id' | translate" />
+          @if (state.value('/connector/measurement/group') !== undefined) {
+            <p class="col-xs-12 text-warning-dark small">
+              <code>measurement.group = "{{ state.value('/connector/measurement/group') }}"</code> {{ 'is deprecated: set the type and fragment.' | translate }}
+            </p>
+          }
         }
         @if (deprecatedOutput(); as replacement) {
           <div class="col-xs-12">
@@ -156,6 +163,8 @@ export class ConnectorSettingsDrawerComponent extends SettingsDrawer {
   /** The switch a deprecated pair needs; it stays while it is on, as the devices use it too. */
   readonly showsDeprecated = computed(() => !!pairOf(this.copy()['connection'])?.deprecated || this.state.value('/connection/allow_deprecated_security') !== undefined);
   readonly pairError = computed(() => pairError(this.state.errors(), '/connection'));
+  /** What applies when the default security is not set. */
+  readonly pairHint = computed(() => pairHint(this.state.config(), undefined));
   readonly pair = computed(() => pairOf(this.copy()['connection'])?.value);
   readonly serviceHint = computed(() =>
     this.fileName && this.connector()['service_name'] === `tedge-dot-${this.fileName}` ? 'From the file name' : undefined

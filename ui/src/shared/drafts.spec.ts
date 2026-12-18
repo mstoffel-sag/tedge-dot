@@ -1,4 +1,4 @@
-import { type Draft, type DraftStorage, DraftStore, movedOn } from './drafts';
+import { type Draft, type DraftStorage, DraftStore, draftAfterRemoval, movedOn } from './drafts';
 
 /** localStorage as a Map. */
 class MemoryStorage implements DraftStorage {
@@ -149,5 +149,16 @@ describe('movedOn', () => {
 
   it('is false for a new file', () => {
     expect(movedOn(draft('x', '', { isNew: true }), 'something')).toBe(false);
+  });
+});
+
+describe('draftAfterRemoval', () => {
+  it('keeps a change made during the removal as a new file', () => {
+    const change: Draft = { text: '[connector]\nprotocol = "opcua"\n', base: 'cached', started: '2026-12-18T12:00:00.000Z', kind: 'connector', source: { entryId: '7', name: 'Line 2' } };
+    expect(draftAfterRemoval(change)).toEqual({ ...change, base: '', isNew: true });
+  });
+
+  it('keeps nothing without a change', () => {
+    expect(draftAfterRemoval(undefined)).toBeUndefined();
   });
 });

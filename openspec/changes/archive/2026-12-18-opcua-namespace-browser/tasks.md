@@ -19,7 +19,7 @@
 - [x] 3.4 No `ot-registration` change (design D5): verify `flows/test-flows.sh` still passes.
 - [x] 3.5 Add the template and script to the OPC UA packages and check manifest parity (`packaging/check-manifest-parity.sh`). Verify the built package installs them.
 - [x] 3.6 Update `operations/README.md` (mapping table, payload shape) and write the scan guide section in `doc/namespace-files.md` (install opcua-scan, run a scan, limits, the second-session caveat). Verify the documented operation payloads match the spec scenarios.
-- [ ] 3.7 Add a bench e2e test: scan the OPC UA simulator device from Cumulocity, check the operation result and that the binary validates against the schema. Verify it passes in CI's bench job.
+- [ ] 3.7 Add a bench e2e test: scan the OPC UA simulator device from Cumulocity, check the operation result and that the binary validates against the schema. Verify it passes in CI's bench job. Not done: left out when the change was archived on 2026-12-18.
 
 ## 4. Plugin: namespace file logic (ui/src/shared)
 
@@ -31,10 +31,10 @@
 
 ## 5. Plugin: UI
 
-- [ ] 5.1 Namespaces list on the OT connectors page and on the gateway's tab (child devices' files): columns, *Download* as `.json.gz`, *Delete* with confirmation, permission-based actions. Verify in a local `npm start` session against a tenant with a namespace file.
+- [x] 5.1 Namespaces list on the OT connectors page and on the gateway's tab (child devices' files): columns, *Download* as `.json.gz`, *Delete* with confirmation, permission-based actions. Verify in a local `npm start` session against a tenant with a namespace file. Download checked on 2026-12-18 on the page and on a gateway's tab: a gzip file named after the device and the scan's time, holding all nodes of the scan.
 - [x] 5.2 *Upload namespace file* dialog: check, refuse with reason, store as binary with metadata. Verify with an opcua-scan file and with a plain `--output json` file (refused).
 - [x] 5.3 *Scan address space* dialog: device choice limited to devices announcing the operation, scope fields, operation progress, new row on success, failure reason. Verify against the bench gateway.
-- [ ] 5.4 Namespace tree (main thread, design D6) with `@angular/cdk` virtual scroll: expand on demand, search, filters, node details, truncated and unmappable markers. Verify responsiveness with the 200 000-node file in the browser.
+- [ ] 5.4 Namespace tree (main thread, design D6) with `@angular/cdk` virtual scroll: expand on demand, search, filters, node details, truncated and unmappable markers. Verify responsiveness with the 200 000-node file in the browser. The check of the 200 000 nodes moved to `browse-server-drawer`, task 7.4.
 - [x] 5.5 Point panel: proposed point fields, edit one or many, clash markers, checked count; target choice (new library, existing library, device of a connector entry) that opens the editor with the result unsaved. Verify the scenarios of "Result of the picker" and "Editing an existing target" by hand.
 - [x] 5.6 Update `ui/README.md` (what you get, requirements: opcua-scan on the gateway) and the plugin description in `package.json`. Verify `npm test`, `npm run typecheck` and `npm run build` pass.
 
@@ -49,7 +49,7 @@
 
 ## 7. Integration
 
-- [ ] 7.1 End to end on the bench: scan `plc` from the plugin, create a library with five points from the tree, send the connector file and library to the gateway, and see the five measurements in Cumulocity. Record the result in the PR.
+- [ ] 7.1 End to end on the bench: scan `plc` from the plugin, create a library with five points from the tree, send the connector file and library to the gateway, and see the five measurements in Cumulocity. Record the result in the PR. Not done: left out when the change was archived on 2026-12-18.
 - [x] 7.2 `openspec validate opcua-namespace-browser --strict` passes.
 
 Verified without a tenant: the scan script against the local OPC UA simulator with opcua-scan

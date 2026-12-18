@@ -4,7 +4,7 @@ A **namespace file** is a stored scan of an OPC UA server's address space. It ho
 each node's attributes, the server's namespace table, and for every node that can be read or
 called the tedge-dot point(s) [opcua-scan](https://github.com/reubenmiller/opcua-discovery)
 proposes for it. Cumulocity keeps namespace files as binaries; the OT connectors plugin opens one
-as a tree, where you check nodes and get a point library or a device's points
+as a tree, where you tick nodes to add their points to a device or a point library
 ([Managing connector files from Cumulocity](c8y-connector-files.md#points-from-a-namespace-scan)).
 
 ```text
@@ -35,8 +35,9 @@ The tedge-dot packages install the operation template
 `/etc/tedge/operations/c8y/c8y_ScanAddressSpace` and the script `/usr/bin/ot-scan-address-space`,
 so every gateway with tedge-dot lists `c8y_ScanAddressSpace` in its supported operations.
 
-In the OT connectors plugin, select **Scan address space** in the Namespaces list or on the
-gateway's OT connectors tab, pick the OPC UA device and, optionally, a scope. The operation goes to
+In the OT connectors plugin, select **Scan address space** in the Namespaces list of the OT
+connectors page, or **Scan the device** or **Scan again** in Browse server on the gateway's OT
+connectors tab. Pick the OPC UA device and, optionally, a scope. The operation goes to
 the **gateway** and names the device:
 
 ```json

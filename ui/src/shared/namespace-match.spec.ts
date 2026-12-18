@@ -1,6 +1,6 @@
 import type { NamespaceMetadata } from './namespace-file';
 import { parseToml } from '../generated/config-builder';
-import { devicesUsing, endpointsOf, sameEndpoint, scanChoices, serverTypeKey, serverTypeOf, withBrowsedNode } from './namespace-match';
+import { devicesUsing, endpointsOf, sameEndpoint, scanChoices, scanInstalled, serverTypeKey, serverTypeOf, withBrowsedNode } from './namespace-match';
 
 const meta = (endpoint: string, scannedAt: string, extra: Partial<NamespaceMetadata> = {}) =>
   ({ formatVersion: 1, protocol: 'opcua', endpoint, scannedAt, namespaces: [], tool: 'tedge-dot-opcua-scan', nodes: 1, points: 1, truncated: false, scope: { root: 'i=85', include: [], exclude: [], types: [] }, ...extra }) as NamespaceMetadata;
@@ -102,6 +102,20 @@ describe('devicesUsing', () => {
     const configs = [{}, file('opcua', ''), file('opcua', '[[device]]\nname = "a"\npoints_from = ["pump"]\n' + device('b', 'b', '"points/pump.toml"'))];
     expect(devicesUsing(configs, 'opcua', 'pump')).toEqual([{ name: 'a' }]);
     expect(endpointsOf(devicesUsing(configs, 'opcua', 'pump'))).toEqual([]);
+  });
+
+  it('says which devices the gateway has, so a scan is offered only for those', () => {
+    const configs = [file('opcua', device('Pump01', 'pump01', '"pump"') + device('Pump02', 'pump02', '"pump"'))];
+    const users = devicesUsing(configs, 'opcua', 'pump', new Set(['Pump01']));
+    expect(users.map(u => [u.name, u.installed])).toEqual([
+      ['Pump01', true],
+      ['Pump02', false],
+    ]);
+    expect(scanInstalled([users[1]])).toBe(false);
+    expect(scanInstalled([users[0]])).toBe(true);
+    expect(scanInstalled(users)).toBe(true);
+    expect(scanInstalled(devicesUsing(configs, 'opcua', 'pump').slice(1))).toBe(true);
+    expect(scanInstalled([])).toBe(true);
   });
 });
 

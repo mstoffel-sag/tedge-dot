@@ -9,8 +9,9 @@
  * lists them, then the device's own points, where a point whose id exists patches it in place.
  * The address forms follow the connector specs (doc/connectors/, site/src/data/protocols.json).
  */
-import { type Config, setAt } from '../generated/config-builder';
+import { type Config, getAt, setAt } from '../generated/config-builder';
 import { type InheritedPoint, type LibraryCatalog, mergePoint, resolveDevice } from './libraries';
+import { translatePoint } from './namespace-points';
 import { KIND_ORDER, type PointKind, isMethod, kindsOf } from './point-meta';
 
 export interface PointRow {
@@ -342,6 +343,32 @@ export function withNewPoints(config: Config, d: number, points: readonly Config
 /** A point library with `points` after its own ones, in one edit. */
 export function withNewLibraryPoints(library: Config, points: readonly Config[]): Config {
   return points.length ? setAt(library, '/point', [...pointsOf(library), ...structuredClone(points)]) : library;
+}
+
+/**
+ * Device `d`, or the library without `d`, with `points` from a namespace file after its own ones,
+ * in one edit. The points are numbered as the scan's table `scan`: they are written in the numbering
+ * of the device's or library's table, which gets the namespaces it lacks at its end. Without a
+ * table, it gets the scan's, whose numbers are the server's, as those of its points are.
+ */
+export function withScannedPoints(config: Config, d: number | undefined, points: readonly Config[], scan: readonly string[]): Config {
+  if (!points.length || (d !== undefined && !isTable(devicesOf(config)[d]))) {
+    return config;
+  }
+  const pointsAt = d === undefined ? '/point' : `/device/${d}/point`;
+  const tableAt = d === undefined ? '/library/namespaces' : `/device/${d}/protocol_address/namespaces`;
+  const table = namespaceTable(config, d);
+  const to = [...(table ?? scan)];
+  const added = table ? points.map(p => translatePoint(p, scan, to)) : structuredClone([...points]);
+  const own: unknown = getAt(config, pointsAt);
+  const next = setAt(config, pointsAt, [...(Array.isArray(own) ? own : []), ...added]);
+  return table && to.length === table.length ? next : setAt(next, tableAt, to);
+}
+
+/** The namespace table of device d, or of the library without d; undefined when there is none. */
+export function namespaceTable(config: Config, d: number | undefined): string[] | undefined {
+  const table: unknown = getAt(config, d === undefined ? '/library/namespaces' : `/device/${d}/protocol_address/namespaces`);
+  return Array.isArray(table) ? table.map(String) : undefined;
 }
 
 /** The names device d lists in `points_from`, in order. */

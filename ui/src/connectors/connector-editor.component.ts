@@ -12,7 +12,7 @@ import { RepositoryService, RepositoryType, SharedRepositoryModule } from '@c8y/
 import { PROTOCOL_IDS, emitToml, newConfig, type ProtocolId } from '../generated/config-builder';
 import { Latest } from '../shared/choices';
 import { ConnectorOperationsService } from '../shared/connector-operations.service';
-import { type EditorContext, type Route, gatewayTabRoute, readEditorContext } from '../shared/editor-context';
+import { type EditorContext, type Route, cancelRoute, gatewayTabRoute, readEditorContext } from '../shared/editor-context';
 import { type FileCheckOptions, type FileChecks, checkFile } from '../shared/file-checks';
 import { newLibrary } from '../shared/form-model';
 import type { LibraryCatalog } from '../shared/libraries';
@@ -29,7 +29,6 @@ import {
   typeOf,
 } from '../shared/naming';
 import { PendingFileService } from '../shared/pending-file.service';
-import { PickerContextService } from '../shared/picker-context.service';
 import { followFileName, serviceNameOf } from '../shared/service-name';
 import { emitLibraryToml } from '../shared/toml-write';
 import { isValid } from '../shared/validation';
@@ -71,9 +70,6 @@ import { ValidIfDirective } from './valid-if.directive';
       <div class="inner-scroll">
         <div class="card-block">
           @if (copyNote(); as note) {
-            <div class="alert alert-info" role="status">{{ note }}</div>
-          }
-          @if (handedNote(); as note) {
             <div class="alert alert-info" role="status">{{ note }}</div>
           }
           @if (gatewayNote(); as note) {
@@ -180,12 +176,11 @@ import { ValidIfDirective } from './valid-if.directive';
             [(view)]="view"
             [checkOptions]="checkOptions()"
             [canAddEntries]="canAddEntries"
-            [openDevice]="openDevice()"
-            (deviceOpened)="openDevice.set(undefined)"
+            [browse]="browse()"
+            (browsed)="browse.set(undefined)"
             (formEdit)="onFormEdit($event)"
             (libraryCreated)="catalog.set(catalog()?.with([$event]))"
             (serviceNameSet)="onServiceNameSet($event)"
-            (pointsFromNamespace)="fromNamespace($event)"
           />
         </div>
       </div>
@@ -244,7 +239,6 @@ export class ConnectorEditorComponent {
   readonly canAddEntries = canAddEntries(roles => this.permissions.hasAnyRole(roles));
   private readonly alert = inject(AlertService);
   private readonly pending = inject(PendingFileService);
-  private readonly pickerContext = inject(PickerContextService);
   private readonly ops = inject(ConnectorOperationsService);
   private readonly bsModal = inject(BsModalService);
 
@@ -285,10 +279,8 @@ export class ConnectorEditorComponent {
       (service ? ` Its service name is ${service}, so it can run next to the original on the same gateway.` : '')
     );
   });
-  /** Where handed content came from, e.g. points from a namespace file; until it is saved. */
-  readonly handedNote = signal<string | undefined>(undefined);
-  /** The device the form opens on, once: the one Create from namespace was opened for, or added points to. */
-  readonly openDevice = signal<string | undefined>(undefined);
+  /** Create library: the namespace file whose nodes Browse server shows once the library is open. */
+  readonly browse = signal<string | undefined>(undefined);
   readonly view = signal<'form' | 'toml'>('form');
   /** Where the editor was opened from: a gateway's tab, and for a new file maybe a fixed file. */
   readonly context = signal<EditorContext>({});
@@ -395,7 +387,7 @@ export class ConnectorEditorComponent {
     this.fileModel()?.control.markAsUntouched();
     this.nameTouched.set(false);
     this.fileTouched.set(false);
-    this.openDevice.set(undefined);
+    this.browse.set(undefined);
     if (!id || id === 'new' || id === 'new-library') {
       const kind = id === 'new-library' ? 'library' : 'connector';
       this.setContext(readEditorContext(kind, this.route.snapshot.queryParamMap));
@@ -411,7 +403,6 @@ export class ConnectorEditorComponent {
       // An uploaded file that needs fixing, or a copy of an entry, comes here from the page.
       const uploaded = this.pending.take();
       this.copyOf.set(uploaded?.copyOf);
-      this.handedNote.set(uploaded?.note);
       // An uploaded file keeps its own service name; a copy's was set from its file name.
       this.serviceFollows = kind === 'connector' && (!uploaded || !!uploaded.copyOf);
       this.followedService = uploaded?.copyOf ? serviceNameOf(uploaded.fileName) : undefined;
@@ -423,7 +414,7 @@ export class ConnectorEditorComponent {
         this.fileName.set(uploaded.fileName);
         this.fileTouched.set(true);
         this.content.set(uploaded.text ?? '');
-        this.openDevice.set(uploaded.device);
+        this.browse.set(uploaded.browse);
         if (!this.result().config) {
           this.showToml();
         }
@@ -442,10 +433,9 @@ export class ConnectorEditorComponent {
     }
     this.isNew.set(false);
     this.copyOf.set(undefined);
-    this.handedNote.set(undefined);
     this.serviceFollows = false;
-    // Changes made elsewhere, such as points from a namespace file, replace the saved text.
-    const handed = this.pending.takeFor(id);
+    // A file handed for a new entry is not for this one.
+    this.pending.take();
     try {
       const { data } = await this.inventory.detail(id);
       let unread: unknown;
@@ -467,15 +457,6 @@ export class ConnectorEditorComponent {
       this.deviceType.set(data['deviceType'] ?? '');
       this.fileName.set(file?.name ?? '');
       this.content.set(saved);
-      if (handed) {
-        this.content.set(handed.text ?? saved);
-        this.handedNote.set(handed.note);
-        this.openDevice.set(handed.device);
-        // Coming back from Create from namespace: the editor's own fields, unsaved edits included.
-        if (handed.name !== undefined) this.name.set(handed.name);
-        if (handed.description !== undefined) this.description.set(handed.description);
-        if (handed.deviceType !== undefined) this.deviceType.set(handed.deviceType);
-      }
       // A file the form cannot read opens as TOML, where the problem is marked.
       if (this.result().config) {
         this.showForm();
@@ -484,36 +465,9 @@ export class ConnectorEditorComponent {
       }
     } catch (e) {
       if (latest()) {
-        // Nothing shows, so the unsaved changes wait for the next opening of this entry.
-        if (handed) {
-          this.pending.giveBack(handed);
-        }
         this.alert.addServerFailure(e);
       }
     }
-  }
-
-  /**
-   * Opens Create from namespace for this file (and, for a connector file, device `d`), with the
-   * editor's current text: the picker adds the points to it and comes back here, unsaved edits
-   * included.
-   */
-  fromNamespace(d?: number): void {
-    const config = this.result().config;
-    const device = d === undefined ? undefined : String(config?.['device']?.[d]?.['name'] ?? '') || undefined;
-    this.pickerContext.set({
-      kind: this.kind(),
-      protocol: String((this.isLibrary() ? config?.['library']?.['protocol'] : config?.['connector']?.['protocol']) ?? ''),
-      entryId: this.isNew() ? undefined : String(this.entry()?.id ?? '') || undefined,
-      name: this.name(),
-      description: this.description(),
-      fileName: normalizeName(this.fileName()),
-      deviceType: this.deviceType(),
-      text: this.content(),
-      device,
-      gatewayId: this.context().gatewayId,
-    });
-    void this.router.navigate(['/ot-connectors', 'namespace'], { queryParams: { from: 'editor' } });
   }
 
   /** Takes the editor's context, and loads the gateway it names for its name. */
@@ -602,8 +556,7 @@ export class ConnectorEditorComponent {
   }
 
   cancel(): void {
-    const gatewayId = this.context().gatewayId;
-    this.navigate(gatewayId ? gatewayTabRoute(gatewayId) : { commands: ['/ot-connectors'], queryParams: {} });
+    this.navigate(cancelRoute(this.context()));
   }
 
   private navigate(route: Route): void {

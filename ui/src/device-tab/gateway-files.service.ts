@@ -15,8 +15,8 @@ import { AppStateService, OperationRealtimeService } from '@c8y/ngx-components';
 import { RepositoryService } from '@c8y/ngx-components/repository/shared';
 
 import { type Config, parseToml } from '../generated/config-builder';
-import { ConnectorOperationsService, type Progress } from '../shared/connector-operations.service';
-import { type Draft, DraftStore } from '../shared/drafts';
+import { type ConfirmRegistration, ConnectorOperationsService, type Progress, RegistrationCancelled } from '../shared/connector-operations.service';
+import { type Draft, DraftStore, draftAfterRemoval } from '../shared/drafts';
 import type { OtherFile } from '../shared/gateway-checks';
 import {
   type ConfigOp,
@@ -62,6 +62,12 @@ const FINISHED = new Set(['SUCCESSFUL', 'FAILED']);
 /** How far back a finished send still gets its uploads cleaned up when the tab sees it. */
 const CLEAN_UP_WINDOW_MS = 24 * 60 * 60 * 1000;
 
+/** The names of a connector file's devices. */
+function deviceNames(config: Config | undefined): string[] {
+  const devices = config?.['device'];
+  return Array.isArray(devices) ? (devices as Config[]).map(d => String(d['name'] ?? '')) : [];
+}
+
 /**
  * The files a gateway manages, as its OT connectors tab shows them: the gateway, its newest
  * configuration operations and snapshots, the user's unsent drafts, and the files' contents, kept
@@ -95,6 +101,10 @@ export class GatewayFilesService {
   readonly installs = signal<ReadonlyMap<string, InstallRun>>(new Map());
   /** The type whose install runs: the tab installs one file at a time, as declaring edits one list. */
   readonly installing = computed(() => [...this.installs()].find(([, run]) => run.running)?.[0]);
+  /** The declaration being removed, with its step: it edits the list, so no install runs meanwhile. */
+  readonly removal = signal<{ type: string; step: string } | undefined>(undefined);
+  /** The type whose declaration is being removed. */
+  readonly removing = computed(() => this.removal()?.type);
   /** The repository's and the packaged libraries. */
   private readonly baseCatalog = signal<LibraryCatalog | undefined>(undefined);
   readonly loaded = signal(false);
@@ -288,13 +298,28 @@ export class GatewayFilesService {
     });
   }
 
-  /** The device a file's form opens on, once: on the way back from Create from namespace. */
-  readonly openDevice = signal<{ type: string; name: string } | undefined>(undefined);
-
-  /** The devices here that use the library `f`, unsent changes included: Browse opens their servers' namespace files. */
+  /**
+   * The devices here that use the library `f`, unsent changes included: Browse opens their servers'
+   * namespace files. Each says whether the gateway's files have it, which a scan needs.
+   */
   devicesOfLibrary(f: GatewayFile): LibraryUser[] {
-    const configs = this.files().flatMap(o => (o.file.kind === 'connector' ? [this.configOf(o) ?? {}] : []));
-    return f.file.kind === 'library' ? devicesUsing(configs, f.file.protocol, f.file.name) : [];
+    if (f.file.kind !== 'library') {
+      return [];
+    }
+    const connectors = this.files().filter(o => o.file.kind === 'connector');
+    const configs = connectors.map(o => this.configOf(o) ?? {});
+    const installed = new Set(connectors.flatMap(o => deviceNames(this.installedConfigOf(o))));
+    return devicesUsing(configs, f.file.protocol, f.file.name, installed);
+  }
+
+  /** A file as the gateway has it, parsed; undefined when it has none or it can't be read. */
+  private installedConfigOf(f: GatewayFile): Config | undefined {
+    const text = this.textOf(f.source);
+    try {
+      return text === undefined ? undefined : parseToml(text);
+    } catch {
+      return undefined;
+    }
   }
 
   /** A file's newest text parsed, the unsent change first; undefined when there is none or it can't be read. */
@@ -381,6 +406,35 @@ export class GatewayFilesService {
       requestSnapshot: file => this.requestSnapshot(file),
       cleanUp: file => this.cleanUp(file.type),
     };
+  }
+
+  /**
+   * Removes the declaration of `file`, a file the gateway has no file for, after `confirm` (see
+   * register-flow.ts). The file leaves the list with whatever the tab kept of it, unless a change
+   * was made while the removal ran: that stays, as a new file. Resolves with false when the user
+   * cancelled.
+   */
+  async removeDeclaration(file: ManagedFile, confirm: ConfirmRegistration): Promise<boolean> {
+    this.removal.set({ type: file.type, step: '' });
+    try {
+      const device = await this.ops.unregister(this.device(), file, confirm, step => this.removal.set({ type: file.type, step }));
+      this.device.set(device);
+      const kept = draftAfterRemoval(this.draft(file.type));
+      if (kept) {
+        this.saveDraft(file.type, kept);
+      } else {
+        this.dropDraft(file.type);
+      }
+      this.updateInstall(file.type, undefined);
+      return true;
+    } catch (e) {
+      if (e instanceof RegistrationCancelled) {
+        return false;
+      }
+      throw e;
+    } finally {
+      this.removal.set(undefined);
+    }
   }
 
   /** Deletes the uploads the sends of `type` no longer need (see uploads.ts). */

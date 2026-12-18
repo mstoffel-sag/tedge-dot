@@ -338,15 +338,12 @@ export function ancestors(index: NamespaceIndex, id: string): string[] {
   return out;
 }
 
+/** The tree's search and With points only; what a node gives shows in the table of new points. */
 export interface TreeFilter {
   /** Matched against the display name, the browse path and the browse name, ignoring case. */
   text?: string;
-  nodeClasses?: readonly NodeClass[];
   /** Only nodes with proposed points. */
   withPoints?: boolean;
-  /** Only variables whose (user) access level allows writing. */
-  writable?: boolean;
-  datatype?: string;
 }
 
 /** Whether a node matches a filter by itself (ancestors aside). */
@@ -359,23 +356,11 @@ export function matches(index: NamespaceIndex, id: string, filter: TreeFilter): 
   if (text && !index.searchKey.get(id)!.includes(text)) {
     return false;
   }
-  if (filter.nodeClasses?.length && !filter.nodeClasses.includes(node.node_class)) {
-    return false;
-  }
-  if (filter.withPoints && !node.points?.length) {
-    return false;
-  }
-  if (filter.writable && !(((node.user_access_level ?? node.access_level ?? 0) & 2) === 2)) {
-    return false;
-  }
-  if (filter.datatype && (node.datatype ?? '').toLowerCase() !== filter.datatype.toLowerCase()) {
-    return false;
-  }
-  return true;
+  return !filter.withPoints || !!node.points?.length;
 }
 
 export function isFilterActive(filter: TreeFilter): boolean {
-  return !!(filter.text?.trim() || filter.nodeClasses?.length || filter.withPoints || filter.writable || filter.datatype);
+  return !!(filter.text?.trim() || filter.withPoints);
 }
 
 /**
@@ -447,4 +432,18 @@ export function whyNoPoints(node: NamespaceNode): string | undefined {
     return undefined;
   }
   return node.skipped ?? 'opcua-scan proposed no point for this node.';
+}
+
+/** Why the scan didn't read every node below `node`, or undefined when it did. */
+export function truncatedWhy(node: NamespaceNode | undefined): string | undefined {
+  switch (node?.truncated) {
+    case undefined:
+      return undefined;
+    case 'depth':
+      return "Truncated: the scan's depth ends here.";
+    case 'max_children':
+      return 'Truncated: more children than the scan reads per node.';
+    default:
+      return 'Truncated: reading its children failed.';
+  }
 }

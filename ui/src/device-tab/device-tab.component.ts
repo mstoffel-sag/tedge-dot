@@ -7,15 +7,13 @@ import { SharedRepositoryModule } from '@c8y/ngx-components/repository/shared';
 import { BsModalService } from 'ngx-bootstrap/modal';
 
 import { EditorDrawersService } from '../connectors/drawers/editor-drawer';
-import { NamespacesCardComponent } from '../namespaces/namespaces-card.component';
 import { ConnectorOperationsService } from '../shared/connector-operations.service';
 import type { GatewayFile } from '../shared/gateway-files';
 import type { ManagedFile } from '../shared/naming';
-import { PendingFileService } from '../shared/pending-file.service';
 import { AddFileComponent, type EntrySource } from './add-file.component';
 import { FilePaneComponent } from './file-pane.component';
 import { GatewayFilesService } from './gateway-files.service';
-import { statusLabel } from './labels';
+import { listLabel } from './labels';
 
 /** Marks the navigations by which the tab puts the open file into the address. */
 const OWN_ADDRESS = 'tdot-own-address';
@@ -28,7 +26,7 @@ const OWN_ADDRESS = 'tdot-own-address';
  */
 @Component({
   selector: 'tdot-device-tab',
-  imports: [CoreModule, SharedRepositoryModule, NamespacesCardComponent, FilePaneComponent],
+  imports: [CoreModule, SharedRepositoryModule, FilePaneComponent],
   providers: [ConnectorOperationsService, GatewayFilesService],
   template: `
     <c8y-action-bar-item [placement]="'right'">
@@ -94,7 +92,6 @@ const OWN_ADDRESS = 'tdot-own-address';
             <tdot-file-pane
               class="flex-grow min-height-0"
               [file]="f"
-              [handedNote]="notes()[f.file.type]"
               (removed)="selected.set(undefined)"
             />
           } @else if (files.loaded() && files.files().length) {
@@ -103,9 +100,6 @@ const OWN_ADDRESS = 'tdot-own-address';
         </div>
       </div>
     </div>
-    @if (device().id) {
-      <tdot-namespaces-card [gateway]="device()" [shownDevice]="shownDevice" />
-    }
   `,
   styles: [
     `
@@ -155,7 +149,6 @@ export class DeviceTabComponent implements OnInit {
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly bsModal = inject(BsModalService);
-  private readonly pending = inject(PendingFileService);
   private readonly alert = inject(AlertService);
   private readonly drawers = inject(EditorDrawersService);
   private readonly destroyRef = inject(DestroyRef);
@@ -166,10 +159,6 @@ export class DeviceTabComponent implements OnInit {
   readonly reloading = signal(false);
   private readonly pane = viewChild<ElementRef<HTMLElement>>('pane');
   private readonly filePane = viewChild(FilePaneComponent);
-  /** The device the open file's form shows. */
-  readonly shownDevice = () => this.filePane()?.shownDevice();
-  /** Notes about handed changes, such as points from a namespace scan, by type. */
-  readonly notes = signal<Record<string, string | undefined>>({});
 
   readonly groups = computed(() => [
     { label: 'Connector files', icon: 'plug', files: this.files.files().filter(f => f.file.kind === 'connector') },
@@ -214,14 +203,6 @@ export class DeviceTabComponent implements OnInit {
       }
       shown = file;
     });
-    // A note goes with its change.
-    effect(() => {
-      const drafts = this.files.drafts();
-      const notes = untracked(() => this.notes());
-      if (Object.keys(notes).some(type => !drafts.has(type))) {
-        untracked(() => this.notes.set(Object.fromEntries(Object.entries(notes).filter(([type]) => drafts.has(type)))));
-      }
-    });
   }
 
   private writeAddress(): void {
@@ -238,7 +219,6 @@ export class DeviceTabComponent implements OnInit {
       this.selected.set(type);
     }
     this.files.start(device);
-    void this.takeHanded(String(device?.id ?? ''), type);
   }
 
   /** Opens a file. Where the pane is below the list, the page goes there: else nothing seems to happen. */
@@ -265,9 +245,9 @@ export class DeviceTabComponent implements OnInit {
       initialState: {
         device: this.device(),
         existing: this.files.files().map(f => f.file.type),
-        onCreated: (text: string, source?: EntrySource, file?: ManagedFile) => {
+        onCreated: (text: string, source?: EntrySource, file?: ManagedFile, uploaded?: string) => {
           if (!file) return;
-          this.files.saveDraft(file.type, { text, base: '', started: new Date().toISOString(), kind: file.kind, protocol: file.protocol, isNew: true, source });
+          this.files.saveDraft(file.type, { text, base: '', started: new Date().toISOString(), kind: file.kind, protocol: file.protocol, isNew: true, source, uploaded });
           this.open(file.type);
         },
         onDeclared: (file: ManagedFile, operationId: string) => {
@@ -285,40 +265,7 @@ export class DeviceTabComponent implements OnInit {
   }
 
   listStatus(f: GatewayFile): string {
-    return f.changes.length && f.status.kind !== 'installing' ? `${f.changes.length} ${f.changes.length === 1 ? 'change' : 'changes'}` : statusLabel(f.status);
+    return listLabel(f.status, f.changes.length, this.files.installing() === f.file.type);
   }
 
-  /** Points from a namespace scan come back as a change to the file of `type`, which opens on the device the user was at. */
-  private async takeHanded(gatewayId: string, type: string | undefined): Promise<void> {
-    const handed = this.pending.takeForTab(gatewayId, type);
-    if (!handed || !type) {
-      return;
-    }
-    if (handed.device) {
-      this.files.openDevice.set({ type, name: handed.device });
-    }
-    if (handed.text === undefined) {
-      return;
-    }
-    // The change starts from the draft's base, else from the gateway's content.
-    for (let i = 0; i < 50 && !this.files.loaded(); i++) {
-      await new Promise(r => setTimeout(r, 100));
-    }
-    const file = this.files.files().find(f => f.file.type === type);
-    const draft = this.files.draft(type);
-    const base = draft?.base ?? (file?.source ? ((await this.files.loadText(file.source)) ?? '') : '');
-    this.files.saveDraft(type, {
-      text: handed.text,
-      base,
-      started: draft?.started ?? new Date().toISOString(),
-      kind: handed.kind,
-      protocol: file?.file.protocol,
-      isNew: draft?.isNew,
-      source: draft?.source,
-      uploaded: draft?.uploaded,
-    });
-    if (handed.note) {
-      this.notes.update(n => ({ ...n, [type]: handed.note }));
-    }
-  }
 }

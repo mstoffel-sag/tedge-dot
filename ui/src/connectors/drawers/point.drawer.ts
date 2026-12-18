@@ -4,11 +4,12 @@ import { CoreModule } from '@c8y/ngx-components';
 import { gettext } from '@c8y/ngx-components/gettext';
 
 import { SCHEMA, getAt, protocolInfo, setAt, type Config } from '../../generated/config-builder';
+import { POLICIES } from '../../generated/form-options';
 import { newKinds } from '../../shared/file-changes';
 import { displayValue, exampleIn, extraKeys } from '../../shared/form-model';
 import { type PointContext, deviceTypeInForce, hintFor, isGrouped, libraryValue, pollInterval, samplingInterval } from '../../shared/in-force';
 import type { LastValue } from '../../shared/last-values';
-import { type LibraryUser, endpointsOf, serverTypeKey, withBrowsedNode } from '../../shared/namespace-match';
+import { type LibraryUser, endpointsOf, scanInstalled, serverTypeKey, withBrowsedNode } from '../../shared/namespace-match';
 import { linkSecurity } from '../../shared/opcua-security';
 import { type OverriddenAddress, libraryNamespaces, withBrowsedAddress, withOverriddenAddress } from '../../shared/override-address';
 import { deprecatedMetaKeys, isMethod, kindsFromSamples, otherMetaKeys, publishesSamples, samplesByDefault } from '../../shared/point-meta';
@@ -30,7 +31,7 @@ const FIELD_KEYS = [
   'id', 'datatype', 'unit', 'access', 'address', 'meta', 'subscribe', 'poll_interval', 'sampling_interval', 'report', 'grouping',
   'name', 'description', 'enabled', 'transform', 'map', 'mode', 'endianness', 'word_order', 'sample',
 ];
-const ADVANCED_KEYS = ['name', 'enabled', 'description', 'transform', 'endianness', 'word_order', 'sample', 'map'];
+const ADVANCED_KEYS = ['name', 'enabled', 'description', 'transform', 'mode', 'endianness', 'word_order', 'sample', 'map', 'grouping/by', 'grouping/window'];
 /** The key the drawer shows first, with Browse. */
 const NODE_KEY = ['node_id'];
 const READ_BY: InputOption[] = [
@@ -83,7 +84,7 @@ const READ_BY: InputOption[] = [
       @if (browsing()) {
         <div role="region" tabindex="-1" style="outline: none" [attr.aria-label]="'Browse' | translate" #browseRegion>
           <p class="legend form-block">{{ 'Browse' | translate }}</p>
-          <tdot-node-browser [protocol]="protocol()" [endpoints]="endpoints()" [ofLibrary]="device === undefined" [device]="scanDevice()" [gateway]="gateway" [method]="method()" [point]="row()?.point" [pointNamespaces]="addressNamespaces()" />
+          <tdot-node-browser [protocol]="protocol()" [endpoints]="endpoints()" [ofLibrary]="device === undefined" [device]="scanDevice()" [installed]="device === undefined ? libraryInstalled() : !!installed" [gateway]="gateway" [method]="method()" [point]="row()?.point" [pointNamespaces]="addressNamespaces()" />
         </div>
       } @else {
         <!-- Another point gets new fields: none keeps what was typed for the last one. -->
@@ -152,7 +153,7 @@ const READ_BY: InputOption[] = [
                   }
                 }
 
-                <tdot-section [key]="base() + '/advanced'" title="Advanced" [detail]="advancedOpen() ? '' : 'Name, scaling, value map'" [defaultOpen]="advancedOpen()">
+                <tdot-section [key]="base() + '/advanced'" title="Advanced" [detail]="advancedOpen() ? '' : 'Name, scaling, value map, value mode'" [defaultOpen]="advancedOpen()">
                   <div class="row d-flex flex-wrap">
                     <tdot-field [path]="base() + '/name'" [label]="'Name' | translate" [readonly]="readonly()" />
                     <tdot-field [path]="base() + '/enabled'" [label]="'Enabled' | translate" kind="toggle" [fallback]="enabledByDefault()" [readonly]="readonly()" />
@@ -163,8 +164,15 @@ const READ_BY: InputOption[] = [
                       <tdot-field [path]="base() + '/endianness'" [label]="'Byte order' | translate" kind="choice" [options]="byteOrders" [readonly]="readonly()" />
                       <tdot-field [path]="base() + '/word_order'" [label]="'Word order' | translate" kind="choice" [options]="byteOrders" [readonly]="readonly()" />
                     }
+                    @if (!method()) {
+                      <tdot-field [path]="base() + '/mode'" [label]="'Value mode' | translate" kind="choice" [options]="modes" [placeholder]="'As the device' | translate" [readonly]="readonly()" />
+                    }
                     @if (grouped()) {
                       <tdot-field [path]="base() + '/sample'" [label]="'Publish samples' | translate" kind="toggle" [fallback]="samplesByDefault()" [hint]="samplesHint()" [readonly]="readonly()" />
+                      <tdot-field [path]="base() + '/grouping/by'" [label]="'Group by' | translate" kind="choice" [options]="policies" [placeholder]="'As the device' | translate" [readonly]="readonly()" />
+                      @if (state.value(base() + '/grouping/by') === 'frame') {
+                        <tdot-field [path]="base() + '/grouping/window'" [label]="'Window' | translate" example="500ms" [readonly]="readonly()" />
+                      }
                     }
                   </div>
                   @if (r.point['map'] !== undefined) {
@@ -243,6 +251,8 @@ export class PointDrawerComponent extends SettingsDrawer implements OnInit {
   valuesOf?: (key: string) => readonly LastValue[];
   /** The device's rows in the installed file, for New on the cards; undefined: no marks. */
   installed?: readonly PointRow[];
+  /** The name the gateway's file gives the device, which a scan finds it by, also after an unsent rename. */
+  installedName?: string;
   /** The data types the server reports for nodes taken with Browse, by node (serverTypeKey). */
   serverTypes: WritableSignal<ReadonlyMap<string, string>> = signal(new Map());
 
@@ -252,6 +262,8 @@ export class PointDrawerComponent extends SettingsDrawer implements OnInit {
   readonly datatypes = POINT.datatype.enum as string[];
   readonly accesses = POINT.access.enum as string[];
   readonly byteOrders = POINT.endianness.enum as string[];
+  readonly modes = POINT.mode.enum as string[];
+  readonly policies = POLICIES.map(p => p.id);
   readonly readByOptions = READ_BY;
   readonly cyclicOnly = READ_BY.slice(1);
 
@@ -287,10 +299,12 @@ export class PointDrawerComponent extends SettingsDrawer implements OnInit {
   /** The device Browse would scan: the point's, or the only one that uses the library. */
   readonly scanDevice = computed<string | undefined>(() => {
     if (this.device !== undefined) {
-      return String(getAt(this.copy(), `/device/${this.device}/name`) ?? '') || undefined;
+      return (this.installed ? this.installedName : undefined) ?? (String(getAt(this.copy(), `/device/${this.device}/name`) ?? '') || undefined);
     }
     return this.libraryDevices.length === 1 ? this.libraryDevices[0].name : undefined;
   });
+  /** In a library: whether a scan can find the only device that uses it, not one in an unsent change only. */
+  readonly libraryInstalled = computed(() => scanInstalled(this.libraryDevices));
   /** The namespace table the address is numbered in: the library's while an override keeps its address. */
   readonly addressNamespaces = computed<string[] | undefined>(() => {
     const row = this.row();

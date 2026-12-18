@@ -51,6 +51,21 @@ export function statusLabel(status: FileStatus, full = false, now = new Date()):
   }
 }
 
+/**
+ * A file's status in the list (spec "Status of a file on the gateway"): Installing while the tab's
+ * install of it runs, from its first step, or while the gateway gets it; Install failed after a
+ * failed send, even with the change kept; else the number of unsent changes, or the status.
+ */
+export function listLabel(status: FileStatus, changes: number, installRunning = false, now = new Date()): string {
+  if (installRunning || status.kind === 'installing') {
+    return 'Installing';
+  }
+  if (status.kind === 'failed' || !changes) {
+    return statusLabel(status, false, now);
+  }
+  return `${changes} ${changes === 1 ? 'change' : 'changes'}`;
+}
+
 /** An install step's name in its current state. */
 export function stepLabel(step: Step): string {
   const labels: Record<Step['id'], Partial<Record<Step['state'], string>> & { waiting: string }> = {

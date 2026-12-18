@@ -1,5 +1,5 @@
 import { connectorFile, libraryFile } from './naming';
-import { planRegistration, registeredFiles, registrationBlock } from './registration';
+import { planRegistration, planRemoval, registeredFiles, registrationBlock } from './registration';
 
 const LINE3 = connectorFile('line-3');
 const PUMP = connectorFile('opcua-pump');
@@ -113,3 +113,98 @@ describe('planRegistration', () => {
   });
 });
 
+
+describe('planRemoval', () => {
+  /** The list after declaring `files` one by one, as the plugin appends them. */
+  const declared = (...files: (typeof LINE3)[]) =>
+    files.reduce((text, file) => {
+      const plan = planRegistration(text, [file]);
+      return plan.kind === 'append' ? plan.text : text;
+    }, LIST);
+
+  it('reads an empty type as thin-edge.io does: an empty type, not the path', () => {
+    const path = `/etc/tedge/plugins/ot/${ACME.name}.toml`;
+    const byPath = { ...ACME, type: path, path };
+    expect(planRemoval(`${LIST}\n[[files]]\npath = '${path}'\ntype = ''\n`, byPath)).toEqual({ kind: 'absent' });
+    expect(planRemoval(`${LIST}\n[[files]]\npath = '${path}'\n`, byPath).kind).toBe('remove');
+  });
+
+  it('takes out an entry whose table name is quoted', () => {
+    const quoted = declared(ACME, LINE3).replace(/\[\[files\]\]/g, (_, i: number) => (i % 2 ? `[["files"]]` : `[['files']]`));
+    const plan = planRemoval(quoted, ACME);
+    expect(plan.kind).toBe('remove');
+    expect(plan.kind === 'remove' && plan.text).not.toContain(ACME.type);
+    expect(plan.kind === 'remove' && plan.text).toContain(LINE3.type);
+  });
+
+  it('takes out the entry the plugin appended, so the list reads as before', () => {
+    const plan = planRemoval(declared(ACME), ACME);
+    expect(plan).toEqual({ kind: 'remove', block: registrationBlock(ACME).trimEnd(), text: LIST });
+  });
+
+  it('takes out an entry between two others and keeps them byte for byte', () => {
+    const plan = planRemoval(declared(LINE3, ACME), LINE3);
+    expect(plan.kind).toBe('remove');
+    if (plan.kind !== 'remove') return;
+    expect(plan.text).toBe(declared(ACME));
+    expect(registeredFiles(plan.text).map(e => e.type)).toEqual(['tedge.toml', 'mosquitto.conf', 'tedge-dot-opcua-pump', ACME.type]);
+  });
+
+  it('takes out an entry declared by hand and keeps comments that are not the plugin\'s', () => {
+    const plan = planRemoval(LIST, PUMP);
+    expect(plan.kind).toBe('remove');
+    if (plan.kind !== 'remove') return;
+    expect(plan.block).toBe("[[files]]\npath = '/etc/tedge/plugins/ot/opcua-pump.toml'\ntype = 'tedge-dot-opcua-pump'\nuser = 'tedge'\ngroup = 'tedge'");
+    expect(plan.text).toBe(LIST.slice(0, LIST.indexOf('[[files]]\npath = \'/etc/tedge/plugins/ot/opcua-pump.toml\'')));
+    expect(plan.text).toContain('# tedge-dot OPC-UA demo');
+  });
+
+  it('keeps a comment between the entry and the next one', () => {
+    const list = declared(LINE3).replace(registrationBlock(LINE3), registrationBlock(LINE3) + '# the next one\n') + "[[files]]\npath = '/etc/x.conf'\n";
+    const plan = planRemoval(list, LINE3);
+    expect(plan.kind).toBe('remove');
+    if (plan.kind !== 'remove') return;
+    expect(plan.text).toBe(LIST + "# the next one\n[[files]]\npath = '/etc/x.conf'\n");
+  });
+
+  it('leaves an empty list when the entry was the only one', () => {
+    const only = registrationBlock(LINE3);
+    expect(planRemoval(only, LINE3)).toEqual({ kind: 'remove', block: only.trimEnd(), text: '' });
+  });
+
+  it('keeps Windows line ends', () => {
+    const list = declared(LINE3).replace(/\n/g, '\r\n');
+    const plan = planRemoval(list, LINE3);
+    expect(plan.kind).toBe('remove');
+    if (plan.kind !== 'remove') return;
+    expect(plan.text).toBe(LIST.replace(/\n/g, '\r\n'));
+  });
+
+  it('sends nothing when the list has no entry of the type', () => {
+    expect(planRemoval(LIST, LINE3)).toEqual({ kind: 'absent' });
+  });
+
+  it('refuses a type declared for another path', () => {
+    const list = LIST + `\n[[files]]\npath = '/opt/line-3.toml'\ntype = '${LINE3.type}'\n`;
+    expect(planRemoval(list, LINE3)).toMatchObject({ kind: 'conflict', message: expect.stringContaining('/opt/line-3.toml') });
+  });
+
+  it('refuses a type declared twice', () => {
+    const list = declared(LINE3) + `\n[[files]]\npath = '/opt/line-3.toml'\ntype = '${LINE3.type}'\n`;
+    expect(planRemoval(list, LINE3).kind).toBe('conflict');
+  });
+
+  it('refuses a list that is not TOML', () => {
+    expect(() => planRemoval('[[files]\n', LINE3)).toThrow('not valid TOML');
+  });
+
+  it('refuses entries written as an inline array', () => {
+    const list = `files = [{ path = '${LINE3.path}', type = '${LINE3.type}' }]\n`;
+    expect(() => planRemoval(list, LINE3)).toThrow('does not read back');
+  });
+
+  it('refuses an entry it cannot cut out cleanly', () => {
+    const list = declared(LINE3).replace('mode = 0o644\n', 'mode = 0o644\nextra = [\n  [1, 2],\n]\n');
+    expect(() => planRemoval(list, LINE3)).toThrow('does not read back');
+  });
+});

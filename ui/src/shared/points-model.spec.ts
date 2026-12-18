@@ -2,6 +2,7 @@ import { parseToml, type Config } from '../generated/config-builder';
 import { LibraryCatalog, packagedLibraries } from './libraries';
 import { KIND_ORDER } from './point-meta';
 import {
+  namespaceTable,
   type PointRow,
   FILTER_ORDER,
   deviceRows,
@@ -424,5 +425,17 @@ protocol_address = { transport = "tcp", host = "10.0.0.5", unit_id = 1 }
     expect(overridePoint(config, 0, 'flow')).toEqual({ config, index: 3 });
     expect(overridePoint(FILE, 0, 'bearingTemperature')).toEqual({ config: FILE, index: 0 });
     expect(overridePoint(FILE, 5, 'flow')).toEqual({ config: FILE, index: -1 });
+  });
+});
+
+describe('namespaceTable', () => {
+  it("gives a device's or a library's table, and undefined without one", () => {
+    const config = parseToml(
+      'protocol = "opcua"\n[[device]]\nname = "a"\nprotocol_address = { endpoint = "opc.tcp://a:4840/", namespaces = ["urn:x", "urn:y"] }\n[[device]]\nname = "b"\n'
+    ) as Config;
+    expect(namespaceTable(config, 0)).toEqual(['urn:x', 'urn:y']);
+    expect(namespaceTable(config, 1)).toBeUndefined();
+    expect(namespaceTable(parseToml('[library]\nnamespaces = ["urn:z"]\n') as Config, undefined)).toEqual(['urn:z']);
+    expect(namespaceTable(parseToml('[library]\n') as Config, undefined)).toBeUndefined();
   });
 });

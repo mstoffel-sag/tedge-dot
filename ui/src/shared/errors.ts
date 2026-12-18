@@ -7,6 +7,24 @@
 
 const textOf = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() ? value.trim() : undefined);
 
+/** The part of the shell's AlertService that shows a failure. */
+export interface FailureAlerts {
+  danger(text: string): void;
+  addServerFailure(error: unknown): void;
+}
+
+/**
+ * Shows what went wrong: a refused request as the shell does, with the server's answer, and an Error
+ * with its message, which the shell's server failure leaves out ("A server error occurred.").
+ */
+export function alertFailure(alert: FailureAlerts, e: unknown): void {
+  if (e instanceof Error) {
+    alert.danger(e.message);
+  } else {
+    alert.addServerFailure(e);
+  }
+}
+
 /** An error's message, or the server's, else the HTTP status. */
 export function errorText(e: unknown): string {
   if (e instanceof Error) {

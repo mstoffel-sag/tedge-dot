@@ -1,4 +1,4 @@
-import { DestroyRef, Directive, ElementRef, HostListener, Injectable, OnInit, afterNextRender, computed, inject, signal, type Type } from '@angular/core';
+import { DestroyRef, Directive, ElementRef, HostListener, Injectable, OnInit, afterEveryRender, computed, inject, signal, type Type } from '@angular/core';
 import { BottomDrawerRef, BottomDrawerService, ModalService, Status } from '@c8y/ngx-components';
 import { gettext } from '@c8y/ngx-components/gettext';
 
@@ -44,10 +44,23 @@ export abstract class EditorDrawer<R> {
         opener.focus({ preventScroll: true });
       }
     });
-    afterNextRender(() => {
-      if (!host.contains(document.activeElement)) {
-        const shown = (selector: string) => [...host.querySelectorAll<HTMLElement>(selector)].find(e => e.offsetParent);
-        (shown('input:not([type="hidden"]):enabled, select:enabled, textarea:enabled') ?? shown('button:enabled, a[href]'))?.focus({ preventScroll: true });
+    // The first field can come later, such as Browse server's once the namespace files are listed: until
+    // then a button holds the focus, and the field takes it when it shows, unless the user moved on.
+    let holder: HTMLElement | undefined;
+    const firstField = afterEveryRender(() => {
+      const active = document.activeElement;
+      if (host.contains(active) && active !== holder) {
+        firstField.destroy();
+        return;
+      }
+      const shown = (selector: string) => [...host.querySelectorAll<HTMLElement>(selector)].find(e => e.offsetParent);
+      const field = shown('input:not([type="hidden"]):enabled, select:enabled, textarea:enabled');
+      if (field) {
+        field.focus({ preventScroll: true });
+        firstField.destroy();
+      } else if (!holder) {
+        holder = shown('button:enabled, a[href]');
+        holder?.focus({ preventScroll: true });
       }
     });
   }

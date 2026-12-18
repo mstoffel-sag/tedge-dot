@@ -1,4 +1,4 @@
-import { errorText } from './errors';
+import { alertFailure, errorText } from './errors';
 
 describe('errorText', () => {
   it("is an error's message", () => {
@@ -22,5 +22,24 @@ describe('errorText', () => {
     expect(errorText({ data: { message: ' ' } })).toBe('The request failed.');
     expect(errorText('cancelled')).toBe('cancelled');
     expect(errorText(undefined)).toBe('undefined');
+  });
+});
+
+describe('alertFailure', () => {
+  const alerts = () => {
+    const shown: string[] = [];
+    return { shown, alert: { danger: (text: string) => shown.push(`danger: ${text}`), addServerFailure: (e: unknown) => shown.push(`server: ${errorText(e)}`) } };
+  };
+
+  it("shows an error's own message", () => {
+    const { shown, alert } = alerts();
+    alertFailure(alert, new Error('Nothing was sent: try again.'));
+    expect(shown).toEqual(['danger: Nothing was sent: try again.']);
+  });
+
+  it('leaves a refused request to the shell, which shows the server\'s answer', () => {
+    const { shown, alert } = alerts();
+    alertFailure(alert, { res: { status: 403 }, data: { message: 'Access is denied' } });
+    expect(shown).toEqual(['server: Access is denied']);
   });
 });

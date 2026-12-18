@@ -1,5 +1,6 @@
 import {
   compareVersions,
+  declaresFirstLibrary,
   deviceNameClashes,
   effectiveServiceName,
   offlineSince,
@@ -8,6 +9,7 @@ import {
   thinEdgeVersion,
   versionWarnings,
 } from './gateway-checks';
+import { connectorFile, libraryFile } from './naming';
 
 const connector = (serviceName: string | undefined, devices: string[] = [], protocol = 'modbus') =>
   [
@@ -92,6 +94,27 @@ describe('versions', () => {
     ]);
     expect(versionWarnings(gateway('0.0.20', '2.1.0'), { firstLibraryOfProtocol: true })).toEqual([]);
     expect(versionWarnings({}, { firstLibraryOfProtocol: true })).toEqual([]);
+  });
+
+  describe('declaresFirstLibrary', () => {
+    const lib = (protocol: string, name: string) => libraryFile(protocol, name);
+    const pump = connectorFile('pump');
+    const config = (refs: string[]) => ({ connector: { protocol: 'modbus' }, device: [{ name: 'Pump01', points_from: refs }] });
+
+    it('is true for a new library, or a connector file referencing one, when the protocol has none on the gateway', () => {
+      const meter = lib('modbus', 'acme-meter');
+      expect(declaresFirstLibrary(meter, undefined, [{ file: meter, isNew: true }])).toBe(true);
+      expect(declaresFirstLibrary(pump, config(['acme-meter']), [{ file: pump, isNew: false }])).toBe(true);
+    });
+
+    it('is false once a library of the protocol is on the gateway, or for a packaged one or no reference', () => {
+      const other = lib('modbus', 'other');
+      expect(declaresFirstLibrary(pump, config(['acme-meter']), [{ file: other, isNew: false }])).toBe(false);
+      expect(declaresFirstLibrary(pump, config(['acme-meter']), [{ file: lib('opcua', 'x'), isNew: false }])).toBe(true);
+      expect(declaresFirstLibrary(pump, config(['demo-sim']), [], [{ protocol: 'modbus', name: 'demo-sim' }])).toBe(false);
+      expect(declaresFirstLibrary(pump, config(['../x.toml']), [])).toBe(false);
+      expect(declaresFirstLibrary(pump, config([]), [])).toBe(false);
+    });
   });
 
   it('warn of a connection alarm on a tedge-dot without them', () => {

@@ -133,7 +133,10 @@ export class TransmitComponent {
   readonly aggregates = computed(() => this.current().aggregates ?? []);
   readonly modeHint = computed(() => {
     const mode = this.parent().mode;
-    return this.current().mode === mode ? undefined : `Default: ${MODES.find(m => m.value === mode)?.label.toLowerCase()}`;
+    const inForce = this.current().mode === mode ? undefined : `Default: ${MODES.find(m => m.value === mode)?.label.toLowerCase()}`;
+    // Every interval is left out of the choices in single output: say why.
+    const single = this.grouped() ? undefined : 'Values every interval need grouped output.';
+    return [inForce, single].filter(Boolean).join('. ') || undefined;
   });
 
   /**

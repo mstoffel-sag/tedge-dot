@@ -4,10 +4,11 @@ import { CoreModule, DropAreaComponent, type DroppedFile } from '@c8y/ngx-compon
 import { RepositoryService, RepositoryType, SharedRepositoryModule } from '@c8y/ngx-components/repository/shared';
 import { BsModalRef } from 'ngx-bootstrap/modal';
 
+import { ConnectorOperationsService } from '../shared/connector-operations.service';
 import { errorText } from '../shared/errors';
 import { type FileKind } from '../shared/naming';
 import { PendingFileService } from '../shared/pending-file.service';
-import { type UploadCheck, canOpenInEditor, checkUpload } from '../shared/upload';
+import { type UploadCheck, canOpenInEditor, checkUpload, uploadedLibraries } from '../shared/upload';
 
 interface Upload {
   check: UploadCheck;
@@ -24,6 +25,7 @@ type State = 'pick' | 'saving' | 'done';
 @Component({
   selector: 'tdot-upload-file',
   imports: [CoreModule, SharedRepositoryModule, DropAreaComponent],
+  providers: [ConnectorOperationsService],
   template: `
     <div class="modal-header dialog-header">
       <i c8yIcon="upload"></i>
@@ -122,6 +124,7 @@ export class UploadFileComponent {
   private readonly modalRef = inject(BsModalRef);
   private readonly router = inject(Router);
   private readonly pending = inject(PendingFileService);
+  private readonly ops = inject(ConnectorOperationsService);
 
   /** Set by the opener: what the dialog is for, which only changes its texts. */
   kind: FileKind = 'connector';
@@ -136,12 +139,16 @@ export class UploadFileComponent {
   readonly ready = computed(() => this.uploads().filter(u => u.check.status === 'ready'));
 
   async onDropped(files: DroppedFile[]): Promise<void> {
-    const uploads: Upload[] = [];
+    const read: { name: string; text: string }[] = [];
     for (const dropped of files ?? []) {
-      const text = String(await dropped.readAsText());
-      uploads.push({ check: checkUpload(dropped.file.name, text), text });
+      read.push({ name: dropped.file.name, text: String(await dropped.readAsText()) });
     }
-    this.uploads.set(uploads);
+    // The libraries a connector file names are looked up as the editor does, those of this upload
+    // included. Without the catalog, only a path among them is refused.
+    const known = await this.ops.catalog().catch(() => undefined);
+    const first = read.map(({ name, text }) => ({ check: checkUpload(name, text, known), text }));
+    const catalog = known?.with(uploadedLibraries(first));
+    this.uploads.set(read.map(({ name, text }, i) => (first[i].check.kind === 'library' ? first[i] : { check: checkUpload(name, text, catalog), text })));
   }
 
   canFix(upload: Upload): boolean {

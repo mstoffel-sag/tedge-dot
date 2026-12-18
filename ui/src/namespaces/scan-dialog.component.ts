@@ -1,6 +1,7 @@
 import { Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
 import { IManagedObject, InventoryService } from '@c8y/client';
 import { AlertService, CoreModule } from '@c8y/ngx-components';
+import { gettext } from '@c8y/ngx-components/gettext';
 import { BsModalRef } from 'ngx-bootstrap/modal';
 
 import { Latest, stillListed } from '../shared/choices';
@@ -74,7 +75,9 @@ const NODE_CLASSES = ['Variable', 'Method', 'Object'];
                   {{ 'scanned' | translate }} {{ (e.meta?.scannedAt ?? e.lastUpdated) | c8yDate }}@if (e.meta?.nodes !== undefined) {, {{ e.meta?.nodes }} {{ 'nodes' | translate }}}@if (e.meta?.points !== undefined) {, {{ e.meta?.points }} {{ 'points' | translate }}}.
                   {{ 'Scanning again replaces it once the new scan succeeds; a failed scan keeps it.' | translate }}
                 </span>
-                <button type="button" class="btn btn-default btn-sm" (click)="openExisting(e.id)">{{ 'Open it instead' | translate }}</button>
+                @if (onOpen) {
+                  <button type="button" class="btn btn-default btn-sm" (click)="openExisting(e.id)">{{ 'Open it instead' | translate }}</button>
+                }
               </div>
             }
             <div class="row">
@@ -163,8 +166,10 @@ const NODE_CLASSES = ['Variable', 'Method', 'Object'];
         <button type="button" class="btn btn-default" (click)="close()">{{ 'Cancel' | translate }}</button>
         <button type="button" class="btn btn-primary" [disabled]="!canStart()" (click)="start()">{{ (existing() ? 'Scan again' : 'Scan') | translate }}</button>
       } @else if (state() === 'done') {
-        <button type="button" class="btn btn-default" (click)="close()">{{ 'Close' | translate }}</button>
-        <button type="button" class="btn btn-primary" (click)="open()">{{ 'Create from namespace' | translate }}</button>
+        <button type="button" [class]="onOpen ? 'btn btn-default' : 'btn btn-primary'" (click)="close()">{{ 'Close' | translate }}</button>
+        @if (onOpen) {
+          <button type="button" class="btn btn-primary" (click)="open()">{{ openLabel | translate }}</button>
+        }
       } @else if (state() === 'error' && pauseHelps()) {
         <button type="button" class="btn btn-default" (click)="close()">{{ 'Close' | translate }}</button>
         <button type="button" class="btn btn-primary" (click)="scanPaused()">{{ 'Scan with the connector paused' | translate }}</button>
@@ -192,8 +197,10 @@ export class ScanDialogComponent implements OnInit {
    * the dialog. One who closed it has gone on: the file is then only listed, not opened.
    */
   onScanned?: (id: string, watching: boolean) => void;
-  /** Set by the opener: opens a namespace file in the picker. */
+  /** Set by the opener: leads on with a namespace file, after a scan or in place of one. */
   onOpen?: (id: string) => void;
+  /** Set by the opener: what the button after a scan says, where it leads. */
+  openLabel: string = gettext('Browse server');
 
   term = '';
   scope: ScanScope = {};

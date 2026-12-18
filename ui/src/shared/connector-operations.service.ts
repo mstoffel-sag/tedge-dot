@@ -24,7 +24,7 @@ import {
   newestByType,
 } from './naming';
 import { gatewaysQuery, groupsQuery, libraryEntriesQuery, managedEntriesQuery } from './queries';
-import { type RegistrationSteps, registerFiles } from './register-flow';
+import { type RegistrationSteps, oneEditAtATime, registerFiles, removeDeclaration } from './register-flow';
 import { sendThroughUpload } from './uploads';
 import { waitForOperation } from './wait';
 
@@ -35,6 +35,9 @@ export type ConfirmRegistration = (block: string) => Promise<boolean>;
 
 /** Told what the plugin is doing, for a progress line. */
 export type Progress = (step: string) => void;
+
+/** The step an edit of a gateway's list shows while another edit of that list runs. */
+const WAITING_FOR_EDIT = 'Waiting for another change to the list of managed files';
 
 /** A device in a group that lacks some of the types a send needs. */
 export interface MissingTypes {
@@ -66,7 +69,8 @@ export class ConnectorOperationsService {
 
   /**
    * Registers `files` in the gateway's tedge-configuration-plugin.toml, in one edit, and waits
-   * until the gateway offers their types (see register-flow.ts). Resolves with the updated device.
+   * until the gateway offers their types (see register-flow.ts). Waits for an edit of the gateway's
+   * list that runs already. Resolves with the updated device.
    */
   async register(
     device: IManagedObject,
@@ -74,6 +78,37 @@ export class ConnectorOperationsService {
     confirm: ConfirmRegistration,
     progress: Progress
   ): Promise<IManagedObject> {
+    return oneEditAtATime(
+      String(device.id),
+      async () => {
+        const { steps, current } = this.registrationSteps(device);
+        await registerFiles(steps, files, { confirm, progress });
+        return current();
+      },
+      () => progress(WAITING_FOR_EDIT)
+    );
+  }
+
+  /**
+   * Removes the declaration of `file`, which the gateway has no file for, from its
+   * tedge-configuration-plugin.toml, and waits until the gateway no longer supports its type (see
+   * register-flow.ts). Deletes no file. Waits for an edit of the gateway's list that runs already.
+   * Resolves with the updated device.
+   */
+  async unregister(device: IManagedObject, file: ManagedFile, confirm: ConfirmRegistration, progress: Progress): Promise<IManagedObject> {
+    return oneEditAtATime(
+      String(device.id),
+      async () => {
+        const { steps, current } = this.registrationSteps(device);
+        await removeDeclaration(steps, file, { confirm, progress });
+        return current();
+      },
+      () => progress(WAITING_FOR_EDIT)
+    );
+  }
+
+  /** The platform calls that edit `device`'s list of managed files, and the device as last read. */
+  private registrationSteps(device: IManagedObject): { steps: RegistrationSteps; current: () => IManagedObject } {
     let current = device;
     const steps: RegistrationSteps = {
       missingTypes: async types => {
@@ -88,8 +123,7 @@ export class ConnectorOperationsService {
       latestSnapshot: () => this.latestListSnapshot(device),
       sendList: text => this.sendRegistrationList(device, text),
     };
-    await registerFiles(steps, files, { confirm, progress });
-    return current;
+    return { steps, current: () => current };
   }
 
   /** The text of a repository entry's file. */

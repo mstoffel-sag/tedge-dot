@@ -64,7 +64,8 @@ export interface FormEdit {
               [gateway]="gateway()"
               [users]="libraryDevices()"
               [write]="write"
-              (pointsFromNamespace)="pointsFromNamespace.emit(undefined)"
+              [browse]="browse()"
+              (browsed)="browsed.emit()"
             />
           }
         } @else if (!r.config?.['connector']) {
@@ -82,12 +83,9 @@ export interface FormEdit {
             [fileName]="fileName()"
             [checkOptions]="checkOptions()"
             [canAddEntries]="canAddEntries()"
-            [openDevice]="openDevice()"
             [installed]="installed()"
             [write]="write"
-            (pointsFromNamespace)="pointsFromNamespace.emit($event)"
             (libraryCreated)="libraryCreated.emit($event)"
-            (deviceOpened)="deviceOpened.emit()"
           />
         }
       }
@@ -224,8 +222,8 @@ export class FileEditorComponent {
   readonly libraryDevices = input<readonly LibraryUser[]>([]);
   /** Whether the user may add repository entries, for Add device's Save as library. */
   readonly canAddEntries = input(false);
-  /** The device the form opens with, by name. */
-  readonly openDevice = input<string>();
+  /** For a library: a namespace file whose nodes Browse server shows at once. */
+  readonly browse = input<string>();
   /** On a gateway's tab: what the gateway has, for the marks of what is not installed yet. */
   readonly installed = input<Installed>();
   readonly view = model<'form' | 'toml'>('form');
@@ -236,12 +234,10 @@ export class FileEditorComponent {
   readonly formEdit = output<FormEdit>();
   /** The service name "Use …" set. */
   readonly serviceNameSet = output<string>();
-  /** Add points from a namespace scan: for a connector file, to the device with this index. */
-  readonly pointsFromNamespace = output<number | undefined>();
+  /** Browse server opened for `browse`. */
+  readonly browsed = output<void>();
   /** Add device's Save as library created this library in the repository. */
   readonly libraryCreated = output<KnownLibrary>();
-  /** The form shows `openDevice`, or a device the user chose since. */
-  readonly deviceOpened = output<void>();
 
   readonly editorOptions: Monaco.editor.IStandaloneEditorConstructionOptions = {
     language: TOML_LANGUAGE_ID,

@@ -16,8 +16,8 @@ Cumulocity Device Management, and install them on your gateways without logging 
   comments. Before you save, the editor checks the file and shows each problem at the setting it
   concerns.
 - **Points from an OPC UA scan**: scan an OPC UA device's address space from its gateway, keep
-  the scan in Cumulocity as a namespace file, pick nodes from a tree, adjust the proposed points,
-  and get a new point library or points added to a library or a device.
+  the scan in Cumulocity as a namespace file, and tick nodes in a tree to add their points to a
+  device or a library, or to start a new library.
 - **An OT connectors tab** on thin-edge.io devices: the gateway's connector files and point
   libraries beside the editor. Change a file and **Install** it; the tab shows each operation's
   status, what you changed, and the file's history.

@@ -35,10 +35,27 @@ export interface OverriddenAddress {
 
 /** The namespace table of the library a device's point has its address from: the last one that gives it. */
 export function libraryNamespaces(config: Config, device: number, id: unknown, protocol: string, catalog: LibraryCatalog | undefined): string[] | undefined {
+  return typeof id === 'string' ? libraryTables(config, device, protocol, catalog).get(id) : undefined;
+}
+
+/**
+ * For each point ID that a library of device `device` gives an address, the namespace table of the
+ * last such library (undefined where it has none): one pass over the libraries, for all points.
+ */
+export function libraryTables(config: Config, device: number, protocol: string, catalog: LibraryCatalog | undefined): Map<string, string[] | undefined> {
   const refs: unknown = getAt(config, `/device/${device}/points_from`);
-  const libraries = (Array.isArray(refs) ? refs : []).map(ref => catalog?.get(protocol, String(ref))?.config);
-  const source = libraries.filter(l => Array.isArray(l?.['point']) && (l['point'] as Config[]).some(p => p?.['id'] === id && p?.['address'] !== undefined)).at(-1);
-  return tableOf(source?.['library']?.namespaces);
+  const out = new Map<string, string[] | undefined>();
+  for (const ref of Array.isArray(refs) ? refs : []) {
+    const library = catalog?.get(protocol, String(ref))?.config;
+    const points: unknown = library?.['point'];
+    const table = tableOf(library?.['library']?.namespaces);
+    for (const p of Array.isArray(points) ? (points as Config[]) : []) {
+      if (typeof p?.['id'] === 'string' && p['address'] !== undefined) {
+        out.set(p['id'], table);
+      }
+    }
+  }
+  return out;
 }
 
 /** An address in another numbering; one that its own table doesn't cover stays as it is. */
@@ -71,8 +88,9 @@ function inDevice(config: Config, of: OverriddenAddress): { address: Config; tab
   }
   // Without a table, the device's own points have the server's numbers, which no one knows here. The
   // library's table can be the device's as long as no other point depends on those.
+  const tables = libraryTables(config, of.device, of.protocol, of.catalog);
   const others = deviceRows(config, of.device, of.catalog).some(
-    row => row.path !== of.path && isNumbered(row.point['address']) && (row.own?.['address'] !== undefined || !libraryNamespaces(config, of.device, row.id, of.protocol, of.catalog))
+    row => row.path !== of.path && isNumbered(row.point['address']) && (row.own?.['address'] !== undefined || !tables.get(row.id))
   );
   return { address: of.address, table: others ? undefined : [...of.namespaces] };
 }

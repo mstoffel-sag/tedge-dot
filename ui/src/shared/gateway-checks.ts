@@ -10,6 +10,8 @@
  * Plain TypeScript, without Angular, so it is unit-tested as it is.
  */
 import { type Config, parseToml } from '../generated/config-builder';
+import { referencedLibraries } from './libraries';
+import type { ManagedFile } from './naming';
 
 /** Another connector file of the gateway, with its newest content. */
 export interface OtherFile {
@@ -187,6 +189,35 @@ export function versionWarnings(device: object, options: { firstLibraryOfProtoco
     warnings.push(`thin-edge.io ${thinEdge} doesn't create a library's folder. Needs ${CREATES_FOLDERS}.`);
   }
   return warnings;
+}
+
+/** A file on the gateway's tab, as far as the first-library check needs it. */
+export interface TabFile {
+  file: ManagedFile;
+  /** Whether the file is only a change on the tab, not yet on the gateway. */
+  isNew: boolean;
+}
+
+/**
+ * Whether Install of `file` would declare the first point library of its protocol on the gateway:
+ * a new library, or a connector file that references a library the gateway doesn't have, while no
+ * library of that protocol is on the gateway yet. A packaged library is on the gateway with its
+ * package, so the connector file's reference to one declares nothing.
+ */
+export function declaresFirstLibrary(file: ManagedFile, config: Config | undefined, onTab: readonly TabFile[], packaged: readonly { protocol: string; name: string }[] = []): boolean {
+  const protocol = file.kind === 'library' ? file.protocol : config?.['connector']?.protocol;
+  if (typeof protocol !== 'string') {
+    return false;
+  }
+  const present = onTab.filter(t => t.file.kind === 'library' && t.file.protocol === protocol && !t.isNew);
+  if (present.length) {
+    return false;
+  }
+  if (file.kind === 'library') {
+    return onTab.some(t => t.file.type === file.type && t.isNew);
+  }
+  const isPackaged = (name: string) => packaged.some(p => p.protocol === protocol && p.name === name);
+  return referencedLibraries(config ?? {}).some(name => !isPackaged(name));
 }
 
 /** When Cumulocity reports the gateway as unavailable: the time of its last message. */

@@ -8,7 +8,6 @@
 import { getAt, setAt, type Config } from '../generated/config-builder';
 import { timeOf } from './gateway-files';
 import { referencedLibraries } from './libraries';
-import { scanProtocol } from './namespace-context';
 import type { NamespaceMetadata, NamespaceNode } from './namespace-file';
 import { addressKey, translatePoint } from './namespace-points';
 
@@ -26,6 +25,14 @@ export interface ScanChoice {
   scannedAt?: string;
   /** Whether the scan is of an endpoint asked for. */
   matches: boolean;
+  /** The device and the gateway that made the scan; neither for an uploaded file. */
+  device?: string;
+  gatewayId?: string;
+}
+
+/** The protocol of a stored namespace file; files without metadata are OPC UA scans (format 1). */
+export function scanProtocol(meta: Pick<NamespaceMetadata, 'protocol'> | undefined): string {
+  return meta?.protocol ?? 'opcua';
 }
 
 /** An endpoint as servers are compared: no case in the scheme and host, no trailing slash. */
@@ -56,6 +63,8 @@ export function scanChoices(stored: readonly StoredScan[], protocol: string, end
       endpoint: s.meta?.endpoint ?? '',
       scannedAt: s.meta?.scannedAt ?? s.lastUpdated,
       matches: at < endpoints.length,
+      ...(s.meta?.device ? { device: s.meta.device } : {}),
+      ...(s.meta?.gatewayId ? { gatewayId: s.meta.gatewayId } : {}),
     }));
 }
 
@@ -63,18 +72,30 @@ export function scanChoices(stored: readonly StoredScan[], protocol: string, end
 export interface LibraryUser {
   name: string;
   endpoint?: string;
+  /** On a gateway's tab: whether the gateway's files have the device, which a scan needs; false for one only in an unsent change. */
+  installed?: boolean;
 }
 
-/** The devices that use the library `name` of `protocol`, in the order of the connector files `configs` and their devices. */
-export function devicesUsing(configs: readonly Config[], protocol: string | undefined, name: string): LibraryUser[] {
+/**
+ * The devices that use the library `name` of `protocol`, in the order of the connector files
+ * `configs` and their devices. With `installed`, the names of the devices the gateway has, each
+ * says whether it is one of them.
+ */
+export function devicesUsing(configs: readonly Config[], protocol: string | undefined, name: string, installed?: ReadonlySet<string>): LibraryUser[] {
   return configs
     .filter(c => c['connector']?.['protocol'] === protocol)
     .flatMap(c => (Array.isArray(c['device']) ? (c['device'] as Config[]) : []))
     .filter(d => referencedLibraries({ device: [d] }).includes(name))
     .map(d => {
       const endpoint = d['protocol_address']?.['endpoint'];
-      return { name: String(d['name'] ?? ''), ...(typeof endpoint === 'string' && endpoint ? { endpoint } : {}) };
+      const device = String(d['name'] ?? '');
+      return { name: device, ...(typeof endpoint === 'string' && endpoint ? { endpoint } : {}), ...(installed ? { installed: installed.has(device) } : {}) };
     });
+}
+
+/** Whether a scan can find `devices`' only device: not when it is only in an unsent change. */
+export function scanInstalled(devices: readonly LibraryUser[]): boolean {
+  return devices.length !== 1 || devices[0].installed !== false;
 }
 
 /** The devices' endpoints, in their order and without repeats. */

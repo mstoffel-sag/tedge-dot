@@ -1,19 +1,15 @@
-import { Component, ElementRef, OnInit, computed, inject, signal, viewChild } from '@angular/core';
+import { Component, ElementRef, Injector, OnInit, afterNextRender, computed, inject, signal, viewChild } from '@angular/core';
 import { C8yStepper, CoreModule, StepperModule } from '@c8y/ngx-components';
 import { gettext } from '@c8y/ngx-components/gettext';
 import { RepositoryService, RepositoryType, SharedRepositoryModule } from '@c8y/ngx-components/repository/shared';
 
 import { emitToml, getAt, protocolInfo, setAt, type Config } from '../../generated/config-builder';
 import { type NewDeviceDraft, type PointSource, deviceNameProblem, deviceTable, libraryNameProblem, pointSources, savedLibrary } from '../../shared/add-device';
-import { Latest } from '../../shared/choices';
 import { errorText } from '../../shared/errors';
 import { checkFile } from '../../shared/file-checks';
 import { addressSummary, connectionKey } from '../../shared/form-model';
 import type { KnownLibrary, LibraryCatalog } from '../../shared/libraries';
-import { type NamespaceIndex, indexNamespace } from '../../shared/namespace-file';
-import { type ScanChoice, scanChoices } from '../../shared/namespace-match';
-import { type PointChange, checkedPoints, clashingIds } from '../../shared/namespace-points';
-import { NamespaceService } from '../../shared/namespace.service';
+import { clashingIds } from '../../shared/namespace-points';
 import { normalizeName } from '../../shared/naming';
 import { type PointKind, alarmNeedsValue } from '../../shared/point-meta';
 import { LIST_PROTOCOLS, type ListRow, parsePointList } from '../../shared/point-list';
@@ -23,9 +19,9 @@ import { suggestForPoint, withKind } from '../../shared/suggest';
 import { emitLibraryToml } from '../../shared/toml-write';
 import { FORM_COLUMNS, FormInputComponent, FormState, type InputOption } from '../form-parts';
 import { DeviceConnectionComponent } from '../points/device-connection.component';
-import { NamespaceTreeComponent } from '../points/namespace-tree.component';
 import { type NewPoint, NewPointsComponent, PointListFieldComponent, SOURCE_LABELS } from '../points/new-points.component';
-import { DRAWER_COLUMNS, DrawerFrameComponent, FillDrawerDirective } from './drawer-parts';
+import { SCAN_POINTS_PROVIDERS, ScanPointsComponent, ScanPointsState } from '../points/scan-points.component';
+import { DRAWER_COLUMNS, DrawerFrameComponent } from './drawer-parts';
 import { EditorDrawer } from './editor-drawer';
 
 /** What Add device gives back: the device table, for the open file, and the library it saved. */
@@ -48,8 +44,8 @@ function scratchOf(protocol: string): Config {
  */
 @Component({
   selector: 'tdot-add-device',
-  imports: [CoreModule, StepperModule, SharedRepositoryModule, DrawerFrameComponent, FillDrawerDirective, DeviceConnectionComponent, FormInputComponent, NamespaceTreeComponent, NewPointsComponent, PointListFieldComponent],
-  providers: [FormState, { provide: FORM_COLUMNS, useValue: DRAWER_COLUMNS }],
+  imports: [CoreModule, StepperModule, SharedRepositoryModule, DrawerFrameComponent, DeviceConnectionComponent, FormInputComponent, NewPointsComponent, PointListFieldComponent, ScanPointsComponent],
+  providers: [FormState, { provide: FORM_COLUMNS, useValue: DRAWER_COLUMNS }, ...SCAN_POINTS_PROVIDERS],
   host: { style: 'display: contents' },
   template: `
     <tdot-drawer-frame [title]="'Add device'" [subtitle]="name().trim()" [buttons]="false">
@@ -88,40 +84,9 @@ function scratchOf(protocol: string): Config {
 
           @switch (source()) {
             @case ('server') {
-              @if (scansLoading()) {
-                <c8y-loading />
-              } @else if (!scans().length) {
-                @if (scanError(); as e) {
-                  <div class="alert alert-danger" role="alert">{{ e }}</div>
-                } @else {
-                  <p class="text-muted">{{ 'No namespace file yet. Go on without points.' | translate }} {{ later() | translate }}</p>
-                }
-              } @else {
-                <div class="row d-flex flex-wrap a-i-end">
-                  <tdot-input [label]="'Namespace file' | translate" kind="choice" [options]="scanOptions()" [value]="scanId()" columns="col-xs-12 col-md-8" (valueChange)="openScan($any($event))" />
-                  @if (!scans()[0].matches) {
-                    <p class="col-xs-12 col-md-4">
-                      <span class="text-warning-dark">{{ 'No namespace file of this endpoint.' | translate }}</span>
-                      <span class="text-muted m-l-4">{{ later() | translate }}</span>
-                    </p>
-                  }
-                </div>
-                @if (scanError(); as e) {
-                  <div class="alert alert-danger" role="alert">{{ e }}</div>
-                }
-                @if (index(); as ix) {
-                  <div class="row">
-                    <div class="col-xs-12 col-md-6">
-                      <tdot-namespace-tree [index]="ix" mode="check" [selection]="selection()" tdotFillDrawer (selectionChange)="selection.set($any($event))" />
-                    </div>
-                    <div class="col-xs-12 col-md-6">
-                      <ng-container *ngTemplateOutlet="pointList" />
-                    </div>
-                  </div>
-                } @else if (scanId() && !scanError()) {
-                  <c8y-loading />
-                }
-              }
+              <tdot-scan-points>
+                <span class="text-muted m-l-4">{{ later() | translate }}</span>
+              </tdot-scan-points>
             }
             @case ('library') {
               <div class="row d-flex flex-wrap">
@@ -139,7 +104,7 @@ function scratchOf(protocol: string): Config {
             }
           }
 
-          @if (canAddEntries && source() !== 'library' && points().length) {
+          @if (canAddEntries && source() !== 'library' && pointRows().length) {
             <div class="row d-flex flex-wrap m-t-16">
               <div class="col-xs-12 col-sm-6 col-md-4 form-group m-t-24">
                 <label class="c8y-checkbox">
@@ -161,7 +126,7 @@ function scratchOf(protocol: string): Config {
               }
             </div>
           }
-          @if (duplicateIds().length) {
+          @if (source() === 'list' && duplicateIds().length) {
             <p class="text-danger">{{ 'Same point ID more than once:' | translate }} {{ duplicateIds().join(', ') }}</p>
           }
         </cdk-step>
@@ -180,8 +145,8 @@ function scratchOf(protocol: string): Config {
               @if ((source() === 'library' && library()) || savesLibrary()) {
                 {{ 'From' | translate }} {{ reviewLibrary() }} ·
               }
-              @if (points().length || source() === 'library' && library()) {
-                {{ points().length }} {{ (points().length === 1 ? 'point' : 'points') | translate }}
+              @if (pointRows().length || source() === 'library' && library()) {
+                {{ pointRows().length }} {{ (pointRows().length === 1 ? 'point' : 'points') | translate }}
               } @else {
                 {{ 'None yet' | translate }} <span class="text-muted">· {{ later() | translate }}</span>
               }
@@ -203,14 +168,15 @@ function scratchOf(protocol: string): Config {
       </c8y-stepper>
 
       <ng-template #pointList>
-        @if (points().length) {
+        @if (pointRows().length) {
           <tdot-new-points [protocol]="protocol()" [points]="pointRows()" [editable]="step() === 1" (kindChange)="setKind($event.key, $event.kind)" />
-        } @else if (step() === 1 && source() === 'server' && index()) {
-          <p class="text-muted p-8">{{ 'Tick the nodes to read.' | translate }}</p>
         }
       </ng-template>
 
       <ng-container footer>
+        @if (step() === 1 && source() === 'server' && pointRows().length; as n) {
+          <span class="text-muted m-r-16">{{ n }} {{ (n === 1 ? 'point' : 'points') | translate }}</span>
+        }
         <button type="button" class="btn btn-default" (click)="cancel()">{{ 'Cancel' | translate }}</button>
         @if (step() > 0) {
           <button type="button" class="btn btn-default" (click)="back()">{{ 'Back' | translate }}</button>
@@ -227,7 +193,9 @@ function scratchOf(protocol: string): Config {
 export class AddDeviceDrawerComponent extends EditorDrawer<AddDeviceResult> implements OnInit {
   readonly state = inject(FormState);
   private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);
-  private readonly namespaces = inject(NamespaceService);
+  private readonly injector = inject(Injector);
+  /** The server source's file, ticks and points. */
+  readonly scan = inject(ScanPointsState);
   private readonly repository = inject(RepositoryService);
   // initialState
   /** On a gateway's tab, or the editor page under Management. */
@@ -253,15 +221,7 @@ export class AddDeviceDrawerComponent extends EditorDrawer<AddDeviceResult> impl
   readonly signIn = signal<SignIn>('anonymous');
 
   readonly source = signal<PointSource>('server');
-  readonly scans = signal<ScanChoice[]>([]);
-  readonly scansLoading = signal(false);
-  private scansFor?: string;
-  private readonly lists = new Latest();
-  private readonly openings = new Latest();
-  readonly scanId = signal<string | undefined>(undefined);
-  readonly scanError = signal<string | undefined>(undefined);
-  readonly index = signal<NamespaceIndex | undefined>(undefined);
-  readonly selection = signal<ReadonlyMap<string, PointChange>>(new Map());
+  /** What pasted points become, by line. */
   readonly kinds = signal<ReadonlyMap<string, PointKind>>(new Map());
   readonly library = signal<string | undefined>(undefined);
   readonly listText = signal('');
@@ -309,9 +269,6 @@ export class AddDeviceDrawerComponent extends EditorDrawer<AddDeviceResult> impl
   /** How to go on without points: a gateway scans a server only once the device is in a file it has. */
   readonly later = computed(() => (this.protocol() === 'opcua' && this.host === 'tab' ? gettext('Scan the server after Install.') : gettext('Add them later in the table.')));
   readonly sources = computed(() => pointSources(this.protocol()));
-  readonly scanOptions = computed<InputOption[]>(() =>
-    this.scans().map(c => ({ value: c.id, label: `${c.name} · ${c.endpoint}${c.scannedAt ? ' · ' + c.scannedAt.slice(0, 10) : ''}` }))
-  );
   readonly libraryOptions = computed<InputOption[]>(() => (this.catalog?.names(this.protocol()) ?? []).map(n => ({ value: n, label: n })));
   readonly libraryPoints = computed<Config[]>(() => {
     const name = this.library();
@@ -328,10 +285,8 @@ export class AddDeviceDrawerComponent extends EditorDrawer<AddDeviceResult> impl
       return { key, base, point: withKind(base, kind), kind, editable: true };
     };
     switch (this.source()) {
-      case 'server': {
-        const index = this.index();
-        return index ? checkedPoints(index, this.selection()).map(c => suggested(c.key, c.point)) : [];
-      }
+      case 'server':
+        return this.scan.points();
       case 'library':
         return this.libraryPoints().map((point, i) => ({ key: `lib:${i}`, base: point, point, editable: false }));
       case 'list':
@@ -339,17 +294,18 @@ export class AddDeviceDrawerComponent extends EditorDrawer<AddDeviceResult> impl
     }
   });
   readonly points = computed(() => this.pointRows().map(r => r.point));
-  readonly duplicateIds = computed(() => (this.source() === 'library' ? [] : [...clashingIds(this.points())]));
+  readonly duplicateIds = computed(() => (this.source() === 'list' ? [...clashingIds(this.points())] : []));
   readonly libraryNameProblem = computed(() => libraryNameProblem(this.libraryName(), this.catalog?.names(this.protocol()) ?? []));
   /** Whether Add creates a library: the checkbox shows only with points, and keeps its tick without. */
-  readonly savesLibrary = computed(() => this.saveLibrary() && this.source() !== 'library' && this.points().length > 0);
+  readonly savesLibrary = computed(() => this.saveLibrary() && this.source() !== 'library' && this.pointRows().length > 0);
   /** A device may come without points: some protocols take them only from a library, and a server is scanned after Install. */
   readonly pointsDone = computed(() => {
     if (this.source() === 'library') {
       return true;
     }
-    const unread = this.source() === 'list' && !!this.listText().trim() && !this.points().length;
-    return !unread && !this.duplicateIds().length && (!this.savesLibrary() || !this.libraryNameProblem());
+    const unread = this.source() === 'list' && !!this.listText().trim() && !this.pointRows().length;
+    const ids = this.source() === 'server' ? this.scan.toFix().size : this.duplicateIds().length;
+    return !unread && !ids && (!this.savesLibrary() || !this.libraryNameProblem());
   });
   /** Pasted rows with an error, which Review names once more. */
   readonly leftOut = computed(() => (this.source() === 'list' ? this.parsed().rows.filter(r => !r.point).length : 0));
@@ -361,9 +317,9 @@ export class AddDeviceDrawerComponent extends EditorDrawer<AddDeviceResult> impl
     let address = this.connectAddress();
     // Points from a namespace file are numbered as the scan's table: the device keeps it. Without
     // such points, the table would be another server's.
-    const index = this.index();
-    if (this.source() === 'server' && this.points().length && index && this.protocol() === 'opcua' && address['namespaces'] === undefined && index.file.namespaces.length) {
-      address = { ...address, namespaces: [...index.file.namespaces] };
+    const namespaces = this.scan.namespaces();
+    if (this.source() === 'server' && this.pointRows().length && this.protocol() === 'opcua' && address['namespaces'] === undefined && namespaces.length) {
+      address = { ...address, namespaces: [...namespaces] };
     }
     return {
       protocol: this.protocol(),
@@ -397,7 +353,7 @@ export class AddDeviceDrawerComponent extends EditorDrawer<AddDeviceResult> impl
   }
 
   protected unapplied(): boolean {
-    return !!this.name().trim() || Object.keys(getAt(this.scratch(), '/device/0/protocol_address') ?? {}).length > 0 || this.points().length > 0;
+    return !!this.name().trim() || Object.keys(getAt(this.scratch(), '/device/0/protocol_address') ?? {}).length > 0 || this.pointRows().length > 0;
   }
 
   onStep(index: number): void {
@@ -407,13 +363,24 @@ export class AddDeviceDrawerComponent extends EditorDrawer<AddDeviceResult> impl
     if (index > 0) {
       this.pointsSeen.set(true);
     }
+    // Next becomes Add on the last step, and Back goes on the first: the focus stays in the footer.
+    afterNextRender(
+      () => {
+        const host = this.element.nativeElement;
+        if (!host.contains(document.activeElement)) {
+          const footer = host.querySelector('.card-footer');
+          (footer?.querySelector<HTMLElement>('.btn-primary:enabled') ?? footer?.querySelector<HTMLElement>('button:enabled'))?.focus({ preventScroll: true });
+        }
+      },
+      { injector: this.injector },
+    );
   }
 
   setSource(source: PointSource): void {
     this.source.set(source);
     this.saveLibrary.set(false);
     if (source === 'server') {
-      void this.loadScans();
+      this.loadScans();
     }
   }
 
@@ -423,7 +390,7 @@ export class AddDeviceDrawerComponent extends EditorDrawer<AddDeviceResult> impl
 
   next(): void {
     if (this.step() === 0 && this.source() === 'server') {
-      void this.loadScans();
+      this.loadScans();
     }
     this.stepper()?.next();
   }
@@ -432,70 +399,16 @@ export class AddDeviceDrawerComponent extends EditorDrawer<AddDeviceResult> impl
     this.stepper()?.previous();
   }
 
-  /** The namespace files of the protocol, the device's endpoint first, once per endpoint. */
-  async loadScans(): Promise<void> {
+  /** The namespace files of the protocol, the device's endpoint first; read again for another endpoint. */
+  loadScans(): void {
+    if (this.protocol() !== 'opcua') {
+      return;
+    }
     const endpoint = String(this.connectAddress()['endpoint'] ?? '');
-    const key = `${this.protocol()}|${endpoint}`;
-    if (this.protocol() !== 'opcua' || this.scansFor === key) {
-      return;
-    }
-    this.scansFor = key;
-    const latest = this.lists.next();
-    this.scansLoading.set(true);
-    this.scanError.set(undefined);
-    try {
-      // Every file, not only the gateway's scans: an uploaded one names no gateway.
-      const entries = await this.namespaces.list();
-      if (!latest()) {
-        return;
-      }
-      const stored = entries.map(e => ({ id: String(e.mo.id), meta: e.meta, lastUpdated: e.mo['lastUpdated'] }));
-      this.scans.set(scanChoices(stored, this.protocol(), endpoint ? [endpoint] : [], this.gatewayId));
-      const first = this.scans()[0];
-      if (first) {
-        await this.openScan(first.id);
-      }
-    } catch (e) {
-      if (latest()) {
-        this.scansFor = undefined; // Back and Next try again
-        this.scans.set([]);
-        this.closeScan();
-        this.scanError.set(errorText(e));
-      }
-    } finally {
-      if (latest()) {
-        this.scansLoading.set(false);
-      }
-    }
-  }
-
-  /** Opens a namespace file in place of the last one, whose ticks and error go with it. */
-  async openScan(id: string | undefined): Promise<void> {
-    if (!id || id === this.scanId()) {
-      return;
-    }
-    this.closeScan();
-    const latest = this.openings.next();
-    this.scanId.set(id);
-    try {
-      const index = indexNamespace(await this.namespaces.read(id));
-      if (latest()) {
-        this.index.set(index);
-      }
-    } catch (e) {
-      if (latest()) {
-        this.scanError.set(errorText(e));
-      }
-    }
-  }
-
-  private closeScan(): void {
-    this.openings.next();
-    this.scanId.set(undefined);
-    this.index.set(undefined);
-    this.selection.set(new Map());
-    this.kinds.set(new Map());
-    this.scanError.set(undefined);
+    this.scan.configure(this.protocol(), endpoint ? [endpoint] : [], this.gatewayId);
+    // The new device has no settings of its own yet: its points are named by the file and the defaults.
+    this.scan.nameFor({ config: this.config, protocol: this.protocol(), deviceName: this.name() || undefined }, this.catalog);
+    void this.scan.load();
   }
 
   /** Add: Save as library creates the library entry first; if that fails, nothing is added. */

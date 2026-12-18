@@ -169,6 +169,15 @@ function parseDraft(value: string | null): Draft | undefined {
   return draft;
 }
 
+/**
+ * What stays of a file's draft once its declaration has been removed: a change made while the
+ * removal ran (Remove declaration is offered only without one) becomes a new file, which Install
+ * declares again. None when there was no change.
+ */
+export function draftAfterRemoval(draft: Draft | undefined): Draft | undefined {
+  return draft ? { ...draft, base: '', isNew: true } : undefined;
+}
+
 /** Whether the gateway's content is known and is no longer the one the edit started from. */
 export function movedOn(draft: Draft, current: string | undefined): boolean {
   return !draft.isNew && current !== undefined && current !== draft.base;

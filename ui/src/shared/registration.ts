@@ -7,12 +7,17 @@
  * takes a snapshot of the list, appends a `[[files]]` entry per file, and sends it back.
  * thin-edge.io re-reads the list and then offers the new types.
  *
- * The edit only ever appends: everything already in the file stays byte for byte, including
- * comments and entries this plugin knows nothing about.
+ * Declaring only ever appends: everything already in the file stays byte for byte, including
+ * comments and entries this plugin knows nothing about. Removing the declaration of a file the
+ * gateway doesn't have takes out that one entry, with the comment this plugin wrote above it, and
+ * leaves the rest as it is.
  */
 import { parse } from 'smol-toml';
 
 import { type ManagedFile } from './naming';
+
+/** The comment above each entry this plugin appends. */
+const OWN_COMMENT = '# Added by the tedge-dot OT connectors plugin for Device Management';
 
 /** One entry of the list, as thin-edge.io reads it. */
 export interface RegisteredFile {
@@ -38,7 +43,8 @@ export function registeredFiles(text: string): RegisteredFile[] {
     .filter(f => typeof f['path'] === 'string')
     .map(f => {
       const path = f['path'] as string;
-      const type = typeof f['type'] === 'string' && f['type'] ? (f['type'] as string) : path;
+      // As thin-edge.io does: the path when the entry has no type; an empty type stays empty.
+      const type = typeof f['type'] === 'string' ? f['type'] : path;
       return { path, type };
     });
 }
@@ -49,7 +55,7 @@ export function registeredFiles(text: string): RegisteredFile[] {
  */
 export function registrationBlock(file: ManagedFile): string {
   return [
-    '# Added by the tedge-dot OT connectors plugin for Device Management',
+    OWN_COMMENT,
     '[[files]]',
     `path = '${file.path}'`,
     `type = '${file.type}'`,
@@ -123,6 +129,114 @@ export function planRegistration(text: string, files: readonly ManagedFile[]): R
     throw new Error('An entry cannot be appended to this tedge-configuration-plugin.toml: it does not read back.');
   }
   return { kind: 'append', files: missing, block, text: next };
+}
+
+export type RemovalPlan =
+  /** The list has no entry of the file's type: nothing to send. */
+  | { kind: 'absent' }
+  /** The type is declared for another path, or more than once: this plugin didn't declare it so. */
+  | { kind: 'conflict'; message: string }
+  /** Take `block` out of the list; `text` is the whole new list. */
+  | { kind: 'remove'; block: string; text: string };
+
+/** A `[[files]]` table header, its key bare or quoted, with a comment after it or not. */
+const FILES_HEADER = /^\s*\[\[\s*(?:files|"files"|'files')\s*\]\]\s*(#[^\r\n]*)?\s*$/;
+/** Any table header: the end of the table before it. */
+const TABLE_HEADER = /^\s*\[/;
+
+/**
+ * What removing the declaration of `file` means for the list in `text`: its one `[[files]]` entry
+ * goes, with this plugin's comment right above it and one blank line, so that a list it was
+ * appended to reads as it did before. Everything else stays byte for byte.
+ *
+ * Throws when the list cannot be read, or when the shorter text would not read back as the list
+ * without exactly that entry (for example because the entry is written in another form). In both
+ * cases nothing should be sent.
+ */
+export function planRemoval(text: string, file: ManagedFile): RemovalPlan {
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = parse(text) as Record<string, unknown>;
+  } catch (e) {
+    throw new Error(`The gateway's tedge-configuration-plugin.toml is not valid TOML: ${errorText(e)}`);
+  }
+  const raw: unknown[] = Array.isArray(parsed['files']) ? parsed['files'] : [];
+  const matches = raw.flatMap((f, i) => {
+    const entry = f as Record<string, unknown> | null;
+    if (typeof entry !== 'object' || entry === null || typeof entry['path'] !== 'string') {
+      return [];
+    }
+    const type = typeof entry['type'] === 'string' ? entry['type'] : entry['path'];
+    return type === file.type ? [{ index: i, path: entry['path'] }] : [];
+  });
+  if (!matches.length) {
+    return { kind: 'absent' };
+  }
+  if (matches.length > 1 || matches[0].path !== file.path) {
+    const paths = matches.map(m => m.path).join(', ');
+    return { kind: 'conflict', message: `The type "${file.type}" is declared for ${paths}, not only for ${file.path}.` };
+  }
+  const index = matches[0].index;
+
+  const cannot = new Error('The entry cannot be removed from this tedge-configuration-plugin.toml: it does not read back.');
+  const lines = text.split('\n');
+  const headers = lines.flatMap((line, i) => (FILES_HEADER.test(line) ? [i] : []));
+  if (headers.length !== raw.length) {
+    throw cannot;
+  }
+  const header = headers[index];
+  // The entry's last key, before the next table: comments and blank lines after it belong to what follows.
+  let end = header;
+  for (let i = header + 1; i < lines.length && !TABLE_HEADER.test(lines[i]); i++) {
+    const line = lines[i].trim();
+    if (line && !line.startsWith('#')) {
+      end = i;
+    }
+  }
+  let start = header > 0 && lines[header - 1].trim() === OWN_COMMENT ? header - 1 : header;
+  const block = lines.slice(start, end + 1).join('\n');
+  // One blank line goes with the entry: the one before it, or else the one after it.
+  if (start > 0 && lines[start - 1].trim() === '') {
+    start--;
+  } else if (end + 2 < lines.length && lines[end + 1].trim() === '') {
+    end++;
+  }
+  const next = [...lines.slice(0, start), ...lines.slice(end + 1)].join('\n');
+
+  let after: Record<string, unknown>;
+  try {
+    after = parse(next) as Record<string, unknown>;
+  } catch {
+    throw cannot;
+  }
+  const rest = raw.filter((_, i) => i !== index);
+  const expected: Record<string, unknown> = { ...parsed, files: rest };
+  if (!rest.length) {
+    delete expected['files'];
+  }
+  if (!sameValue(after, expected)) {
+    throw cannot;
+  }
+  return { kind: 'remove', block, text: next };
+}
+
+/** Whether two parsed TOML values are the same, whatever the order of their keys. */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a instanceof Date || b instanceof Date) {
+    return a instanceof Date && b instanceof Date && a.toISOString() === b.toISOString();
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => sameValue(v, b[i]));
+  }
+  if (typeof a === 'object' && a !== null && typeof b === 'object' && b !== null) {
+    const ka = Object.keys(a).sort();
+    const kb = Object.keys(b).sort();
+    return (
+      ka.length === kb.length &&
+      ka.every((k, i) => k === kb[i] && sameValue((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
+    );
+  }
+  return Object.is(a, b);
 }
 
 function errorText(e: unknown): string {

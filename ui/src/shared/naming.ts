@@ -35,6 +35,18 @@ export function normalizeName(input: string): string {
   return trimmed.toLowerCase().endsWith('.toml') ? trimmed.slice(0, -'.toml'.length) : trimmed;
 }
 
+/**
+ * A file name after `text`, such as a scanned device's name, as far as a file name allows: other
+ * characters become `-`, and it starts with a letter or digit. Empty when nothing of it is left.
+ */
+export function fileNameFrom(text: string): string {
+  return text
+    .trim()
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/^[^A-Za-z0-9]+/, '')
+    .slice(0, MAX_NAME);
+}
+
 /** Whether `name` is a file name the connector directory can hold under this scheme. */
 export function isValidName(name: string): boolean {
   return name.length <= MAX_NAME && NAME.test(name);

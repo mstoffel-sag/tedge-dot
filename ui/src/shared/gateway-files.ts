@@ -70,6 +70,11 @@ export interface GatewayFile {
   /** The places where the draft differs from the gateway's content, or its base while that isn't loaded. */
   changes: readonly FileChange[];
   draft?: Draft;
+  /**
+   * The gateway has no file at its path: it is Not on gateway, or is being read again after it was,
+   * so its change is a new file also while the read runs.
+   */
+  absent?: true;
 }
 
 const RUNNING = new Set(['PENDING', 'EXECUTING']);
@@ -218,8 +223,10 @@ export function gatewayFiles(inputs: GatewayInputs): GatewayFile[] {
       files.push(file);
     }
   }
-  for (const [type, draft] of inputs.drafts) {
-    const file = draft.isNew && !supported.has(type) ? fileOfType(type) : undefined;
+  // A change of a type the gateway doesn't support is a new file, also when the type was declared
+  // before, such as after a removal whose wait for the gateway failed: it stays until installed or discarded.
+  for (const [type] of inputs.drafts) {
+    const file = !supported.has(type) ? fileOfType(type) : undefined;
     if (file) {
       files.push(file);
     }
@@ -227,14 +234,42 @@ export function gatewayFiles(inputs: GatewayInputs): GatewayFile[] {
   return files.sort(compareFiles).map(file => {
     const draft = inputs.drafts.get(file.type);
     if (!supported.has(file.type)) {
-      return { file, status: { kind: 'new' }, changes: draft ? fileChanges(draft.base, draft.text, inputs.catalog) : [], draft };
+      const before = draft?.isNew ? draft.base : '';
+      return { file, status: { kind: 'new' }, changes: draft ? fileChanges(before, draft.text, inputs.catalog) : [], draft };
     }
     const send = lastSend(inputs, file.type);
     const source = sourceOf(send, inputs.snapshots.get(file.type), inputs.sameAsSent?.get(file.type));
     const status = statusOf(file.type, inputs.operations, send, source);
-    const changes = draft ? fileChanges((source && inputs.textOf?.(source)) ?? draft.base, draft.text, inputs.catalog) : [];
-    return { file, status, ...(source ? { source } : {}), changes, ...(draft ? { draft } : {}) };
+    // A file that is Not on gateway is one change, a new file, whatever content the tab has of it,
+    // also while a read of it runs: until the read says otherwise, the gateway still lacks it.
+    const absent =
+      status.kind === 'missing' ||
+      (status.kind === 'reading' && missingOnGateway(inputs.operations.filter(op => !RUNNING.has(op.status ?? '')), file.type));
+    const before = absent ? '' : ((source && inputs.textOf?.(source)) ?? draft?.base ?? '');
+    const changes = draft ? fileChanges(before, draft.text, inputs.catalog) : [];
+    return { file, status, ...(source ? { source } : {}), changes, ...(draft ? { draft } : {}), ...(absent ? { absent: true as const } : {}) };
   });
+}
+
+/**
+ * Whether Discard should read `file` from the gateway: it is declared, but the tab has none of its
+ * content, such as after a first install that declared it and then failed. Then the gateway says
+ * whether the file is there. Not for a new file, which Discard takes off the list, nor for one
+ * being read or installed, or known to be Not on gateway. Discard needs a change, so it reads once.
+ */
+export function readsOnDiscard(file: GatewayFile): boolean {
+  return !file.source && !['new', 'missing', 'reading', 'installing'].includes(file.status.kind);
+}
+
+/**
+ * Whether `file`'s draft is on the gateway now, so the change is done: its text is `current`, the
+ * gateway's content as the tab knows it, and the newest operation of the file, a send or a read that
+ * succeeded, says the gateway has it. Not while the file is Not on gateway, being read or installed,
+ * or after a failure: the tab may know its content from an earlier send or snapshot only.
+ */
+export function draftIsInstalled(file: GatewayFile, current: string | undefined): boolean {
+  const confirmed = file.status.kind === 'written' || file.status.kind === 'read';
+  return !!file.draft && current !== undefined && file.draft.text === current && confirmed;
 }
 
 /** What an install does about a repository library the file references. */

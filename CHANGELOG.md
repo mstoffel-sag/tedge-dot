@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.1.1](https://github.com/thin-edge/tedge-dot/compare/0.1.0...0.1.1) (2026-12-18)
+
+
+### Features
+
+* **flows:** raise an alarm when the connection to a device is lost ([4feab74](https://github.com/thin-edge/tedge-dot/commit/4feab747e4533d134891b43922838564f46bf7f2))
+* **opcua:** warn about node ids without a namespace table ([0148c0c](https://github.com/thin-edge/tedge-dot/commit/0148c0c75640a7270883db1f17f2dc0fd369622a))
+* **opcua:** warn about node ids without a namespace table ([192eed4](https://github.com/thin-edge/tedge-dot/commit/192eed4676dfef652b6752d81bf142392ea394d0))
+* **ui:** browse a server's nodes in a drawer (browse-server-drawer) ([#202](https://github.com/thin-edge/tedge-dot/issues/202)) ([8f42cd5](https://github.com/thin-edge/tedge-dot/commit/8f42cd5d65f7543ac127127d63a394f236fb24a6))
+* **ui:** edit and install a gateway's files on the OT connectors tab (device-tab-revamp) ([#184](https://github.com/thin-edge/tedge-dot/issues/184)) ([a92868e](https://github.com/thin-edge/tedge-dot/commit/a92868eb65d09e846ae527df656f6e8d7d311449))
+* **ui:** edit connector files points first (points-first-editor) ([#185](https://github.com/thin-edge/tedge-dot/issues/185)) ([6f5f93e](https://github.com/thin-edge/tedge-dot/commit/6f5f93efeae5d5b05411d44bc66a4de148c548cd))
+
+
+### Bug Fixes
+
+* bring a device with nothing to read back to connected ([5cf6e71](https://github.com/thin-edge/tedge-dot/commit/5cf6e71a2a0f843555002f1d4d9b30288230c127))
+* **packaging:** don't restart mosquitto when the package is upgraded ([432cbea](https://github.com/thin-edge/tedge-dot/commit/432cbea745d13734f475aa3527310fc1086b6ebf))
+* **packaging:** don't restart mosquitto when the package is upgraded ([07de26c](https://github.com/thin-edge/tedge-dot/commit/07de26cede9bf7e4a9c9c175420338d97d115610)), closes [#181](https://github.com/thin-edge/tedge-dot/issues/181)
+* **packaging:** drop tedge refresh-bridges from postinstall ([f5ddb7c](https://github.com/thin-edge/tedge-dot/commit/f5ddb7cfe99485a550fbf26b71b9de4424d6950b))
+* **packaging:** drop tedge refresh-bridges from postinstall ([b3e7e9b](https://github.com/thin-edge/tedge-dot/commit/b3e7e9bd076112dd9c7943bce359e81d1abc5be7)), closes [#181](https://github.com/thin-edge/tedge-dot/issues/181)
+* **packaging:** keep tedge-dot running after an rpm upgrade ([47f9909](https://github.com/thin-edge/tedge-dot/commit/47f99096158223d51954247d66e4411895c9ada7))
+* **packaging:** keep tedge-dot running after an rpm upgrade ([dd0bb6b](https://github.com/thin-edge/tedge-dot/commit/dd0bb6b9c1105270186af9f463ab19bfb61b4fd2))
+* **packaging:** start tedge-dot at the end of an rpm transaction ([27f97c3](https://github.com/thin-edge/tedge-dot/commit/27f97c3e7a0d178a7bc9f63a8f8f5829e91ddc51))
+* read an alarm delay without a unit as seconds ([#195](https://github.com/thin-edge/tedge-dot/issues/195)) ([561de1a](https://github.com/thin-edge/tedge-dot/commit/561de1aa8e87c32a917f357b5e7e33194bdce977))
+* report a method address on a point without access ([#189](https://github.com/thin-edge/tedge-dot/issues/189)) ([18edc4d](https://github.com/thin-edge/tedge-dot/commit/18edc4d9bf6c5ea15ddc35dd8fc03be52ae5d4c9))
+* **rust:** connect each device on its own at startup and on reload ([82cf543](https://github.com/thin-edge/tedge-dot/commit/82cf5433128ea141b2a3b8dcc57a33327bd413a4))
+* **rust:** let only the runtime reconnect an OPC UA session ([bcf5fa2](https://github.com/thin-edge/tedge-dot/commit/bcf5fa259f9be8466010476e079cdb634cde0d8e))
+* **rust:** publish disconnected when a connect or reconnect times out ([9ccca26](https://github.com/thin-edge/tedge-dot/commit/9ccca26a82aeecd1ada78f9fa407c2405c72a8b7))
+* **rust:** recover a CAN device whose interface was missing or went down ([1b8fc7a](https://github.com/thin-edge/tedge-dot/commit/1b8fc7afc6723a5b7d2de8587ce8c9720a013c4c))
+* **rust:** report a CAN device without a frame as degraded ([f5a0966](https://github.com/thin-edge/tedge-dot/commit/f5a09664f4c3ffe9666064e7972be02c5ef7dbff))
+* **rust:** take the link down when a Modbus or SNMP device stops answering during a poll ([c50814f](https://github.com/thin-edge/tedge-dot/commit/c50814f51732c3cebbed3ce0ecac142d7f797e21))
+* say since when and why a device is not connected ([a0a6bd7](https://github.com/thin-edge/tedge-dot/commit/a0a6bd72837c058a8729d0109f2176e9b9730ac2))
+* **ui:** close the gaps between the UI and its spec ([#207](https://github.com/thin-edge/tedge-dot/issues/207)) ([7863a1a](https://github.com/thin-edge/tedge-dot/commit/7863a1a37d409f3d6c6014f5b51ad83caba1a18a))
+* **ui:** remove the declaration of a file that is not on the gateway (remove-missing-declaration) ([#204](https://github.com/thin-edge/tedge-dot/issues/204)) ([d82a2b4](https://github.com/thin-edge/tedge-dot/commit/d82a2b4d8d8be5442535d5b6880e6ea3ec80c8c5))
+
 ## [0.1.0](https://github.com/thin-edge/tedge-dot/compare/0.0.23...0.1.0) (2026-12-10)
 
 

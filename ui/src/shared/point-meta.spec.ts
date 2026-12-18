@@ -18,6 +18,8 @@ import {
   measurementCard,
   otherMetaKeys,
   parameterCard,
+  parameterFieldUnused,
+  parameterPaths,
   parameterSets,
   valueKind,
   withAlarms,
@@ -543,6 +545,57 @@ meta     = { parameter = { group = ["control", "commissioning"] } }
   it('leaves a method alone', () => {
     const method = point('[[point]]\nid = "reset"\naccess = "call_method"\n');
     expect(withParameter(method, { on: true })).toBe(method);
+  });
+});
+
+describe('parameterPaths', () => {
+  /** Where a writable point `p` whose meta is `meta` is published, on a device of `type`. */
+  const paths = (meta: string, type?: string) =>
+    parameterPaths(point(`[[point]]\nid = "p"\ndatatype = "uint16"\naccess = "read_write"\nmeta = ${meta}\n`), type, 'opcua', 'p');
+
+  it('joins each set with the key, else the point id', () => {
+    expect(paths('{}')).toEqual(['opcua_control_parameters.p']);
+    expect(paths('{}', 'pump-v2')).toEqual(['pump_v2_control_parameters.p']);
+    expect(paths('{ parameter = { key = "speed", group = ["control", "setup"] } }', 'pump-v2')).toEqual([
+      'pump_v2_control_parameters.speed',
+      'pump_v2_setup_parameters.speed',
+    ]);
+    expect(paths('{ parameter = "pump" }')).toEqual(['pump.p']);
+    expect(paths('{ parameter = { key = "firmware.version", set = "pump" } }')).toEqual(['firmware.version']);
+  });
+
+  it('gives a literal fragment alone', () => {
+    expect(paths('{ parameter = { fragment = "pump_speed", set = "pump", key = "speed" } }')).toEqual(['pump_speed']);
+  });
+
+  it('takes the point id for a key the flows cannot publish under', () => {
+    expect(paths('{ parameter = { key = "bad key", set = "pump" } }')).toEqual(['pump.p']);
+    expect(paths('{ parameter = { key = "firmware.bad key" } }')).toEqual(['firmware.p']);
+    expect(paths('{ parameter = { key = "a.b.c", set = "pump" } }')).toEqual(['pump.p']);
+  });
+});
+
+describe('parameterFieldUnused', () => {
+  const card = (meta: string) => parameterCard(point(`[[point]]\nid = "p"\naccess = "read_write"\nmeta = ${meta}\n`));
+
+  it('says which fields another one leaves out', () => {
+    expect(['set', 'group', 'key', 'fragment'].map(f => parameterFieldUnused(f as 'set', card('{}')))).toEqual([undefined, undefined, undefined, undefined]);
+    expect(parameterFieldUnused('group', card('{ parameter = { set = "pump", group = "setup" } }'))).toBe('Not used with a set');
+    expect(parameterFieldUnused('group', card('{ parameter = "pump" }'))).toBe('Not used with a set');
+    expect(parameterFieldUnused('group', card('{ parameter = { set = "my set" } }'))).toBeUndefined();
+    const dotted = card('{ parameter = { key = "firmware.version" } }');
+    expect([parameterFieldUnused('set', dotted), parameterFieldUnused('group', dotted), parameterFieldUnused('key', dotted)]).toEqual([
+      'The key names the set',
+      'The key names the set',
+      undefined,
+    ]);
+    const literal = card('{ parameter = { fragment = "pump_speed" } }');
+    expect(['set', 'group', 'key', 'fragment'].map(f => parameterFieldUnused(f as 'set', literal))).toEqual([
+      'Not used with a fragment',
+      'Not used with a fragment',
+      'Not used with a fragment',
+      undefined,
+    ]);
   });
 });
 

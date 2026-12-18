@@ -15,6 +15,7 @@ import {
   subtree,
   treeRows,
   visibleNodes,
+  truncatedWhy,
   whyNoPoints,
 } from './namespace-file';
 
@@ -128,6 +129,17 @@ describe('namespace files', () => {
     const array = file.nodes.find(n => n.display_name === 'History')!;
     expect(whyNoPoints(array)).toBe('arrays are not supported');
     expect(whyNoPoints(file.nodes[0])).toBeUndefined();
+  });
+
+  it('says why a branch is truncated', () => {
+    const file: NamespaceFile = vector('valid', 'truncated.json');
+    const node = file.nodes.find(n => n.truncated !== undefined)!;
+    expect(truncatedWhy(node)).toMatch(/^Truncated: /);
+    expect(truncatedWhy({ ...node, truncated: 'depth' })).toBe("Truncated: the scan's depth ends here.");
+    expect(truncatedWhy({ ...node, truncated: 'max_children' })).toBe('Truncated: more children than the scan reads per node.');
+    expect(truncatedWhy({ ...node, truncated: 'error' })).toBe('Truncated: reading its children failed.');
+    expect(truncatedWhy(file.nodes.find(n => n.truncated === undefined))).toBeUndefined();
+    expect(truncatedWhy(undefined)).toBeUndefined();
   });
 
   it('indexes and searches 200 000 nodes quickly', () => {

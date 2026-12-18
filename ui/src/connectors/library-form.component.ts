@@ -1,4 +1,4 @@
-import { Component, computed, effect, inject, input, output, signal, viewChild } from '@angular/core';
+import { Component, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import type { IManagedObject } from '@c8y/client';
 import { CoreModule, ModalService, Status } from '@c8y/ngx-components';
 import { gettext } from '@c8y/ngx-components/gettext';
@@ -8,10 +8,11 @@ import type { PointSource } from '../shared/add-device';
 import { type Installed, changedKeys } from '../shared/file-changes';
 import type { FileCheckOptions } from '../shared/file-checks';
 import { addLibraryPoint } from '../shared/form-model';
-import type { LibraryUser } from '../shared/namespace-match';
+import { type LibraryUser, endpointsOf, scanInstalled } from '../shared/namespace-match';
 import { exportPointList } from '../shared/point-list';
 import { type PointView, contextOf, pointView } from '../shared/point-views';
-import { libraryRows, removalText, withNewLibraryPoints, withoutLibraryPoints } from '../shared/points-model';
+import { libraryRows, namespaceTable, removalText, withNewLibraryPoints, withScannedPoints, withoutLibraryPoints } from '../shared/points-model';
+import { libraryIds, libraryReads } from '../shared/scan-points';
 import { type FieldProblem } from '../shared/validation';
 import { AddPointsDrawerComponent } from './drawers/add-points.drawer';
 import { EditorDrawersService } from './drawers/editor-drawer';
@@ -90,8 +91,10 @@ export class LibraryFormComponent {
   readonly users = input<readonly LibraryUser[]>([]);
   /** Writes an edit into the file; resolves with whether it went in. */
   readonly write = input.required<(config: Config) => Promise<boolean>>();
-  /** Add points, Browse server (OPC UA libraries). */
-  readonly pointsFromNamespace = output<void>();
+  /** A namespace file whose nodes Browse server shows at once, as Create library asks. */
+  readonly browse = input<string>();
+  /** Browse server opened for `browse`: the host drops it, so that it opens once. */
+  readonly browsed = output<void>();
 
   /** The data types the server reports, by node, for points set with Browse. */
   readonly serverTypes = signal<ReadonlyMap<string, string>>(new Map());
@@ -146,6 +149,15 @@ export class LibraryFormComponent {
       this.file();
       this.serverTypes.set(new Map());
     });
+    effect(() => {
+      const browse = this.browse();
+      if (browse) {
+        untracked(() => {
+          this.browsed.emit();
+          void this.addPointsFrom('server', browse);
+        });
+      }
+    });
   }
 
   openPoint({ key, from }: OpenPoint): void {
@@ -157,24 +169,36 @@ export class LibraryFormComponent {
     this.showPoint({ config: addLibraryPoint(this.config()), key, isNew: true });
   }
 
-  /** Add points from Browse server, which is the namespace picker's page, or a list. */
-  async addPointsFrom(source: PointSource): Promise<void> {
-    if (source === 'server') {
-      this.pointsFromNamespace.emit();
-      return;
-    }
+  /** Add points from the nodes of a namespace file (Browse server), or a list. */
+  async addPointsFrom(source: PointSource, fileId?: string): Promise<void> {
     let added: string | undefined;
+    const users = this.users();
     const result = await this.drawers.open(AddPointsDrawerComponent, {
-      source: 'list',
+      source: source === 'server' ? 'server' : 'list',
       protocol: this.protocol(),
       of: this.fileName(),
       rows: this.rows(),
       taken: 'Already in the library',
+      ...(source === 'server'
+        ? {
+            endpoints: endpointsOf(users),
+            gateway: this.gateway(),
+            scanDevice: users.length === 1 ? users[0].name : undefined,
+            installed: scanInstalled(users),
+            ofLibrary: true,
+            reads: libraryReads(this.config()),
+            ids: libraryIds(this.config()),
+            table: namespaceTable(this.config(), undefined),
+            fileId,
+            names: { config: this.config(), protocol: this.protocol(), deviceType: this.config()['library']?.type },
+          }
+        : {}),
       returnFocus: () => (added ? this.table()?.focusPoints(added) : this.table()?.focusAdd()),
     });
     if (result && 'points' in result) {
       const key = `own:${Array.isArray(this.config()['point']) ? this.config()['point'].length : 0}`;
-      if (await this.write()(withNewLibraryPoints(this.config(), result.points))) {
+      const next = result.namespaces ? withScannedPoints(this.config(), undefined, result.points, result.namespaces) : withNewLibraryPoints(this.config(), result.points);
+      if (await this.write()(next)) {
         added = key;
         this.table()?.reveal(key);
       }

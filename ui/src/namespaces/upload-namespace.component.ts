@@ -53,7 +53,7 @@ type State = 'pick' | 'saving' | 'done' | 'error';
       }
     </div>
     <div class="modal-footer">
-      <button type="button" class="btn btn-default" (click)="close()">{{ (state() === 'done' ? 'Close' : 'Cancel') | translate }}</button>
+      <button type="button" class="btn btn-default" (click)="close()">{{ (state() === 'done' ? (onStored ? 'Open' : 'Close') : 'Cancel') | translate }}</button>
       @if (state() === 'error') {
         <button type="button" class="btn btn-primary" (click)="state.set('pick')">{{ 'Try another file' | translate }}</button>
       }
@@ -73,6 +73,8 @@ export class UploadNamespaceComponent {
   readonly error = signal('');
   /** How many earlier uploads of the same device and endpoint the new file replaced. */
   readonly replaced = signal(0);
+  /** The stored file, for onStored once the dialog that says what it replaced closes. */
+  private storedId?: string;
 
   async onDropped(files: DroppedFile[]): Promise<void> {
     const dropped = files?.[0];
@@ -83,11 +85,14 @@ export class UploadNamespaceComponent {
     try {
       const { id, replaced } = await this.namespaces.upload(dropped.file);
       this.replaced.set(replaced);
-      if (this.onStored) {
+      // Where nodes are picked, the file opens at once, unless the dialog first has to say that
+      // it replaced an earlier upload; then it opens when the dialog closes.
+      if (this.onStored && !replaced) {
         this.modalRef.hide();
         this.onStored(id);
         return;
       }
+      this.storedId = id;
       this.state.set('done');
       this.onFinished?.();
     } catch (e) {
@@ -98,5 +103,8 @@ export class UploadNamespaceComponent {
 
   close(): void {
     this.modalRef.hide();
+    if (this.storedId !== undefined) {
+      this.onStored?.(this.storedId);
+    }
   }
 }

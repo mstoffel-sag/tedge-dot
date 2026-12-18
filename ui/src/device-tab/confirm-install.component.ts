@@ -6,21 +6,25 @@ import type { Confirmation } from '../shared/install-flow';
 
 /**
  * The one question an install asks: the `[[files]]` entries it declares, the measurements it
- * renames or removes, and warnings that need a look.
+ * renames or removes, and warnings that need a look. Remove declaration asks it, too, for the
+ * entry it takes out.
  */
 @Component({
   selector: 'tdot-confirm-install',
   imports: [CoreModule],
   template: `
     <div class="modal-header dialog-header">
-      <i c8yIcon="upload"></i>
-      <h4 class="modal-title">{{ action | translate }} {{ fileName }}?</h4>
+      <i [c8yIcon]="icon"></i>
+      <h4 class="modal-title">{{ (title || action) | translate }} {{ fileName }}?</h4>
     </div>
     <div class="modal-inner-scroll">
       <div class="modal-body">
         @if (question.block) {
-          <p class="m-b-8">{{ 'Added to tedge-configuration-plugin.toml' | translate }}</p>
+          <p class="m-b-8">{{ blockLabel | translate }}</p>
           <pre class="m-b-16">{{ question.block }}</pre>
+        }
+        @if (note) {
+          <p class="m-b-0">{{ note | translate }}</p>
         }
         @if (question.measurementChanges.length) {
           <p class="text-label-small m-b-4">{{ 'Measurements' | translate }}</p>
@@ -59,6 +63,13 @@ export class ConfirmInstallComponent {
 
   /** The verb of the title and the button: Install, or Declare for a file already on the gateway. */
   action = 'Install';
+  /** The title's words before the file name, when they aren't the action's. */
+  title = '';
+  icon = 'upload';
+  /** What happens to the `[[files]]` entries shown. */
+  blockLabel = 'Added to tedge-configuration-plugin.toml';
+  /** A line below the entries. */
+  note = '';
   fileName = '';
   question: Confirmation = { warnings: [], measurementChanges: [] };
   answer: (ok: boolean) => void = () => undefined;

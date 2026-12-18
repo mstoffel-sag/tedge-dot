@@ -1,19 +1,4 @@
-import {
-  entriesOfKind,
-  fileOfType,
-  isConnectorType,
-  isLibraryType,
-  isValidConnectorName,
-  isValidName,
-  libraryFile,
-  libraryOf,
-  managedFile,
-  nameOf,
-  newestByType,
-  normalizeName,
-  pathOf,
-  typeOf,
-} from './naming';
+import { entriesOfKind, fileNameFrom, fileOfType, isConnectorType, isLibraryType, isValidConnectorName, isValidName, libraryFile, libraryOf, managedFile, nameOf, newestByType, normalizeName, pathOf, typeOf } from './naming';
 
 describe('naming', () => {
   it('maps a file name to its type and path and back', () => {
@@ -99,5 +84,16 @@ describe('naming', () => {
     expect(managedFile('library', 'meter', 'Mod Bus')).toBeUndefined();
     expect(managedFile('connector', '../tedge')).toBeUndefined();
     expect(managedFile('connector', '')).toBeUndefined();
+  });
+});
+
+describe('a file name after a device', () => {
+  it('keeps what a file name allows', () => {
+    expect(fileNameFrom('plc-7')).toBe('plc-7');
+    expect(fileNameFrom('Line 2 / Mixer')).toBe('Line-2-Mixer');
+    expect(fileNameFrom(' _Pump01 ')).toBe('Pump01');
+    expect(fileNameFrom('Füllstand')).toBe('F-llstand');
+    expect(fileNameFrom('***')).toBe('');
+    expect(isValidName(fileNameFrom('x'.repeat(150)))).toBe(true);
   });
 });

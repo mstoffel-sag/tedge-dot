@@ -71,6 +71,7 @@ export function checkFile(kind: FileKind, text: string, options: FileCheckOption
     ...result,
     fields: [
       ...besideAddressFields(result.fields, address.fields),
+      ...nameClashes(config),
       ...bad.filter(b => !asWarning(b)).map(b => b.problem),
       ...methods,
       ...address.fields,
@@ -82,6 +83,28 @@ export function checkFile(kind: FileKind, text: string, options: FileCheckOption
     ],
     warnings: [...bad.filter(asWarning).map(b => b.problem), ...address.warnings, ...grouping.warnings, ...report.warnings, ...series.warnings, ...meta.warnings, ...connection.warnings],
   };
+}
+
+/**
+ * A device whose name an earlier device of the file has, a disabled one's included (contract §3.3):
+ * the connector refuses the whole file, as both would publish to one child device.
+ */
+function nameClashes(config: Config): FieldProblem[] {
+  const devices: Config[] = Array.isArray(config['device']) ? config['device'] : [];
+  const seen = new Set<string>();
+  const problems: FieldProblem[] = [];
+  devices.forEach((device, d) => {
+    const name = device?.['name'];
+    if (typeof name !== 'string') {
+      return;
+    }
+    if (seen.has(name)) {
+      const path = `/device/${d}/name`;
+      problems.push({ path, message: 'The file has a device of that name', label: describePointer(config, path) });
+    }
+    seen.add(name);
+  });
+  return problems;
 }
 
 /** Whether a point of the device declares an alarm or event itself: most files need no second look. */

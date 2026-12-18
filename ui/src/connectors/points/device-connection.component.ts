@@ -26,7 +26,8 @@ import { FormFieldComponent, FormInputComponent, FormShapeComponent, FormState, 
           kind="choice"
           [options]="pairs"
           [value]="pair()"
-          [placeholder]="pairPlaceholder()"
+          [placeholder]="'Not set' | translate"
+          [hint]="pairHint() | translate"
           [error]="pairError()"
           [columns]="columns()"
           (valueChange)="setPair($any($event))"
@@ -116,7 +117,8 @@ export class DeviceConnectionComponent {
   readonly pair = computed(() => pairOf(this.state.value(this.address()))?.value);
   readonly deprecated = computed(() => !!pairOf(this.state.value(this.address()))?.deprecated);
   readonly pairError = computed(() => pairError(this.state.errors(), this.address()));
-  readonly pairPlaceholder = computed(() => pairHint(this.state.config(), this.index()));
+  /** What applies when the device's security is not set. */
+  readonly pairHint = computed(() => pairHint(this.state.config(), this.index()));
 
   setPair(value: string | undefined): void {
     const pair = securityPairs().find(p => p.value === value);

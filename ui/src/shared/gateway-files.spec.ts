@@ -1,5 +1,5 @@
 import type { Draft } from './drafts';
-import { type ConfigOp, type GatewayInputs, type Snapshot, connectorProtocol, gatewayFiles, isAfter, lastSend, libraryNeed } from './gateway-files';
+import { type ConfigOp, type GatewayInputs, type Snapshot, connectorProtocol, draftIsInstalled, gatewayFiles, isAfter, lastSend, libraryNeed, readsOnDiscard } from './gateway-files';
 import { LibraryCatalog } from './libraries';
 
 const PUMP = 'tedge-dot-opcua-pump';
@@ -214,9 +214,11 @@ describe('gatewayFiles', () => {
       expect(files.find(f => f.file.type === PUMP)).toMatchObject({ status: { kind: 'missing' }, changes: [expect.anything()] });
     });
 
-    it('ignores a draft of a file the gateway no longer supports', () => {
-      const drafts = new Map([['tedge-dot-line-3', draft('changed', 'base')]]);
-      expect(gatewayFiles(inputs({ drafts })).some(f => f.file.type === 'tedge-dot-line-3')).toBe(false);
+    it('lists a change of a file the gateway no longer supports as a new file, such as after a removal', () => {
+      const drafts = new Map([['tedge-dot-line-3', draft('[connector]\nprotocol = "opcua"\n', '[connector]\n')]]);
+      const file = gatewayFiles(inputs({ drafts })).find(f => f.file.type === 'tedge-dot-line-3');
+      expect(file).toMatchObject({ status: { kind: 'new' }, changes: [{ title: 'New file' }] });
+      expect(file?.source).toBeUndefined();
     });
   });
 });
@@ -313,5 +315,66 @@ describe('connectorProtocol', () => {
     expect(connectorProtocol("[ connector ]\n  protocol = 'modbus'\n\n[[device]\n")).toBe('modbus');
     expect(connectorProtocol('[mqtt]\nprotocol = "tls"\n\n[connector]\nname = "x\n')).toBeUndefined();
     expect(connectorProtocol('[mqtt]\nprotocol = "tls"\n\n[connector]\nprotocol = "opcua"\nname = "x\n')).toBe('opcua');
+  });
+});
+
+describe('draftIsInstalled', () => {
+  const written = sendOp('1', '2026-12-11T10:33:36Z', 'SUCCESSFUL');
+  const drafts = new Map([[PUMP, draft('[connector]\n', 'old')]]);
+
+  it('takes a draft with the gateway\'s content as installed', () => {
+    const file = pump({ operations: [written], drafts });
+    expect(file.status.kind).toBe('written');
+    expect(draftIsInstalled(file, '[connector]\n')).toBe(true);
+    expect(draftIsInstalled(file, 'other')).toBe(false);
+    expect(draftIsInstalled(file, undefined)).toBe(false);
+  });
+
+  it('keeps a draft of a file not on the gateway that has the content last written', () => {
+    const file = pump({ operations: [written, requestOp('2', '2026-12-12T10:00:00Z', 'FAILED', NOT_FOUND)], drafts });
+    expect(file.status.kind).toBe('missing');
+    expect(file.source?.kind).toBe('sent');
+    expect(draftIsInstalled(file, '[connector]\n')).toBe(false);
+    expect(file.changes.map(c => c.title)).toEqual(['New file']);
+  });
+
+  it('keeps a draft of a file not on the gateway while a read of it runs, until the read says the gateway has it', () => {
+    const missing = requestOp('2', '2026-12-12T10:00:00Z', 'FAILED', NOT_FOUND);
+    const reading = pump({ operations: [written, missing, requestOp('3', '2026-12-12T11:00:00Z', 'EXECUTING')], drafts });
+    expect(reading.status.kind).toBe('reading');
+    expect(draftIsInstalled(reading, '[connector]\n')).toBe(false);
+    expect(reading.changes.map(c => c.title)).toEqual(['New file']);
+    const failed = pump({ operations: [written, sendOp('4', '2026-12-12T12:00:00Z', 'FAILED')], drafts });
+    expect(failed.status.kind).toBe('failed');
+    expect(draftIsInstalled(failed, '[connector]\n')).toBe(false);
+  });
+
+  it('has nothing to drop without a draft', () => {
+    expect(draftIsInstalled(pump({ operations: [written] }), '')).toBe(false);
+  });
+});
+
+describe('readsOnDiscard', () => {
+  it('reads a declared file the tab has no content of, such as after a first install that failed', () => {
+    const failed = pump({ operations: [sendOp('1', '2026-12-18T10:00:00Z', 'FAILED')] });
+    expect(failed.status.kind).toBe('failed');
+    expect(failed.source).toBeUndefined();
+    expect(readsOnDiscard(failed)).toBe(true);
+    expect(readsOnDiscard(pump())).toBe(true);
+  });
+
+  it('reads nothing for a file with content, one being read or installed, or one not on the gateway', () => {
+    const written = sendOp('1', '2026-12-11T10:00:00Z', 'SUCCESSFUL');
+    expect(readsOnDiscard(pump({ operations: [written] }))).toBe(false);
+    expect(readsOnDiscard(pump({ operations: [requestOp('2', '2026-12-12T10:00:00Z', 'PENDING')] }))).toBe(false);
+    expect(readsOnDiscard(pump({ operations: [sendOp('2', '2026-12-12T10:00:00Z', 'EXECUTING')] }))).toBe(false);
+    expect(readsOnDiscard(pump({ operations: [requestOp('2', '2026-12-12T10:00:00Z', 'FAILED', NOT_FOUND)] }))).toBe(false);
+  });
+
+  it('reads nothing for a new file, which Discard takes off the list', () => {
+    const type = 'tedge-dot-line-9';
+    const file = gatewayFiles(inputs({ drafts: new Map([[type, draft('[connector]\n', '', { isNew: true })]]) })).find(f => f.file.type === type)!;
+    expect(file.status.kind).toBe('new');
+    expect(readsOnDiscard(file)).toBe(false);
   });
 });

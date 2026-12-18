@@ -13,7 +13,7 @@ import {
 } from '@c8y/ngx-components';
 import { AlarmSeverityToIconPipe, AlarmSeverityToLabelPipe } from '@c8y/ngx-components/alarms';
 import { gettext } from '@c8y/ngx-components/gettext';
-import { BsDropdownModule } from 'ngx-bootstrap/dropdown';
+import { type BsDropdownDirective, BsDropdownModule } from 'ngx-bootstrap/dropdown';
 import { TooltipDirective } from 'ngx-bootstrap/tooltip';
 
 import { type PointSource, pointSources } from '../../shared/add-device';
@@ -119,14 +119,16 @@ type TableRow = PointView & { search: string };
           </button>
         }
       </div>
-      <div class="dropdown m-l-auto" dropdown container="body">
-        <button type="button" class="btn btn-default btn-sm dropdown-toggle" dropdownToggle aria-haspopup="true" #addButton>
+      <!-- The menu goes to the end of the page (container="body"), out of the Tab order after the
+           button: it takes the focus when it opens, and keeps it with the arrow keys. -->
+      <div class="dropdown m-l-auto" dropdown container="body" #addDropdown="bs-dropdown" (onShown)="focusAddMenu()">
+        <button type="button" class="btn btn-default btn-sm dropdown-toggle" dropdownToggle aria-haspopup="true" [attr.aria-controls]="addMenuId" #addButton>
           <i c8yIcon="plus-circle"></i> {{ 'Add points' | translate }} <span class="caret"></span>
         </button>
-        <ul class="dropdown-menu dropdown-menu-right" *dropdownMenu role="menu">
-          <li role="menuitem"><button type="button" (click)="add.emit()">{{ 'Add point' | translate }}</button></li>
+        <ul class="dropdown-menu dropdown-menu-right" *dropdownMenu role="menu" [id]="addMenuId" (keydown)="onAddMenuKey($event, addDropdown)">
+          <li role="none"><button type="button" role="menuitem" (click)="add.emit()">{{ 'Add point' | translate }}</button></li>
           @for (s of sources(); track s) {
-            <li role="menuitem"><button type="button" (click)="addFrom.emit(s)">{{ sourceLabels[s] | translate }}</button></li>
+            <li role="none"><button type="button" role="menuitem" (click)="addFrom.emit(s)">{{ sourceLabels[s] | translate }}</button></li>
           }
         </ul>
       </div>
@@ -164,7 +166,7 @@ type TableRow = PointView & { search: string };
               [class.tdot-row-changed]="changedKeys().has(context.item.key)"
             >
               @if (context.item.library) {
-                <i class="m-r-4 text-muted" [c8yIcon]="'book'" [title]="(context.item.inherited ? 'From ' : 'Overrides ') + context.item.library"></i>
+                <i class="m-r-4 text-muted" [c8yIcon]="'book'" aria-hidden="true"></i>
               }
               <span class="min-width-0">
                 <span class="d-block text-truncate" [class.text-muted]="context.item.disabled" [title]="context.item.id">
@@ -186,6 +188,9 @@ type TableRow = PointView & { search: string };
                     }
                     @if (context.item.disabled) {
                       <span>{{ 'Disabled' | translate }}</span>
+                    }
+                    @if (context.item.library) {
+                      <span class="text-truncate" [title]="context.item.library">{{ (context.item.inherited ? 'From' : 'Overrides') | translate }} {{ context.item.library }}</span>
                     }
                   </span>
                 </small>
@@ -405,6 +410,7 @@ export class PointsTableComponent {
   /** The grid turns its pages on a copy of its own: a new object puts it on that page. */
   readonly pagination = signal<Pagination>({ pageSize: PAGE_SIZE, currentPage: 1 });
   readonly hintId = `tdot-points-hint-${nextId++}`;
+  readonly addMenuId = `tdot-add-menu-${nextId++}`;
   /** The row the arrow keys moved to, or the point opened last. */
   private readonly chosen = signal<string | undefined>(undefined);
   /** Read out: the current row after an arrow key, the number of points after a filter or search. */
@@ -652,6 +658,51 @@ export class PointsTableComponent {
   /** Puts the focus back on Add points. */
   focusAdd(): void {
     this.addButton()?.nativeElement.focus({ preventScroll: true });
+  }
+
+  /** The open menu's first item takes the focus, as the menu is not after the button in the page. */
+  protected focusAddMenu(): void {
+    requestAnimationFrame(() => this.addMenuItems()[0]?.focus());
+  }
+
+  /**
+   * The arrow keys, Home and End move in the menu. Escape closes it and Tab leaves it, both from
+   * the button, where the focus goes back.
+   */
+  protected onAddMenuKey(event: KeyboardEvent, dropdown: BsDropdownDirective): void {
+    const items = this.addMenuItems();
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    switch (event.key) {
+      case 'ArrowDown':
+        items[(at + 1) % items.length]?.focus();
+        break;
+      case 'ArrowUp':
+        items[(at - 1 + items.length) % items.length]?.focus();
+        break;
+      case 'Home':
+        items[0]?.focus();
+        break;
+      case 'End':
+        items[items.length - 1]?.focus();
+        break;
+      case 'Escape':
+      case 'Tab':
+        dropdown.hide();
+        this.focusAdd();
+        if (event.key === 'Tab') {
+          // The browser goes on from the button, to the search or, with Shift, before it.
+          return;
+        }
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  private addMenuItems(): HTMLElement[] {
+    return [...(document.getElementById(this.addMenuId)?.querySelectorAll<HTMLElement>('button:not([disabled])') ?? [])];
   }
 
   private table(): HTMLElement | null {

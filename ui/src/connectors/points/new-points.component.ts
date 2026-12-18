@@ -1,4 +1,4 @@
-import { Component, computed, input, model, output } from '@angular/core';
+import { Component, ElementRef, Injector, afterNextRender, computed, inject, input, model, output, signal } from '@angular/core';
 import { CoreModule } from '@c8y/ngx-components';
 import { gettext } from '@c8y/ngx-components/gettext';
 
@@ -44,12 +44,21 @@ export interface NewPoint {
 
 /** A long address breaks, so that the columns after it stay in a narrow drawer. */
 const ADDRESS_WRAPS = 'td.text-monospace { overflow-wrap: anywhere; }';
+/** Room for the longest kind, Measurement, which the address column would squeeze. */
+const KIND_FITS = '.tdot-kind { min-width: 9.5em; }';
 
-/** The points a source gives, before they are in the file: what each is and what it becomes. */
+/** Rows shown at a time: a library or list can give thousands of points. */
+const PAGE = 100;
+
+/**
+ * The points a library or a pasted list gives, before they are in the file: what each is and what
+ * it becomes, with the kind as a choice where it is a suggestion. The points of ticked nodes are
+ * `tdot-scan-rows`.
+ */
 @Component({
   selector: 'tdot-new-points',
   imports: [CoreModule],
-  styles: ADDRESS_WRAPS,
+  styles: [ADDRESS_WRAPS, KIND_FITS],
   template: `
     <table class="table table-condensed small">
       <thead>
@@ -63,7 +72,7 @@ const ADDRESS_WRAPS = 'td.text-monospace { overflow-wrap: anywhere; }';
         </tr>
       </thead>
       <tbody>
-        @for (p of points(); track p.key) {
+        @for (p of shown(); track p.key) {
           <tr>
             <td>
               {{ p.point['id'] }}
@@ -72,8 +81,8 @@ const ADDRESS_WRAPS = 'td.text-monospace { overflow-wrap: anywhere; }';
             <td class="text-monospace">{{ address(p.point) }}</td>
             <td>
               @if (p.editable && editable()) {
-                <div class="c8y-select-wrapper">
-                  <select class="form-control input-sm" [attr.aria-label]="'In Cumulocity' | translate" (change)="kindChange.emit({ key: p.key, kind: $any($event.target).value })">
+                <div class="c8y-select-wrapper tdot-kind">
+                  <select class="form-control input-sm" [attr.aria-label]="('In Cumulocity' | translate) + ', ' + nameOf(p)" (change)="kindChange.emit({ key: p.key, kind: $any($event.target).value })">
                     @for (k of choices(p.base); track k) {
                       <option [value]="k" [selected]="k === p.kind">{{ kindLabel[k] | translate }}</option>
                     }
@@ -93,9 +102,16 @@ const ADDRESS_WRAPS = 'td.text-monospace { overflow-wrap: anywhere; }';
         }
       </tbody>
     </table>
+    @if (points().length > shown().length) {
+      <button type="button" class="btn btn-default btn-sm" (click)="showMore()">
+        {{ 'Show more' | translate }} <span class="text-muted">· {{ shown().length }} {{ 'of' | translate }} {{ points().length }}</span>
+      </button>
+    }
   `,
 })
 export class NewPointsComponent {
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
   readonly protocol = input.required<string>();
   readonly points = input.required<readonly NewPoint[]>();
   /** Whether a suggested kind can be changed here. */
@@ -104,6 +120,9 @@ export class NewPointsComponent {
   readonly notes = input<ReadonlyMap<string, string>>();
   readonly kindChange = output<{ key: string; kind: PointKind }>();
 
+  readonly limit = signal(PAGE);
+  readonly shown = computed(() => this.points().slice(0, this.limit()));
+
   readonly kindLabel = KIND_LABEL;
   readonly kinds = kindText;
   readonly choices = kindChoices;
@@ -111,6 +130,28 @@ export class NewPointsComponent {
   readonly needsValue = alarmNeedsValue;
   readonly valueNeeded = VALUE_NEEDED;
   readonly address = (point: Config) => pointAddress(this.protocol(), point);
+
+  /** The next rows; the focus goes to the first of them, as the button may go. */
+  showMore(): void {
+    const first = this.shown().length;
+    this.limit.set(this.limit() + PAGE);
+    afterNextRender(
+      () => {
+        const row = this.host.nativeElement.querySelectorAll<HTMLElement>('tbody tr')[first];
+        const control = row?.querySelector<HTMLElement>('select');
+        if (row && !control) {
+          row.tabIndex = -1;
+        }
+        (control ?? row)?.focus();
+      },
+      { injector: this.injector }
+    );
+  }
+
+  /** What a row's select is named after: the point's name, or its ID. */
+  nameOf(p: NewPoint): string {
+    return String(p.base['name'] ?? p.base['id'] ?? '');
+  }
 }
 
 /**

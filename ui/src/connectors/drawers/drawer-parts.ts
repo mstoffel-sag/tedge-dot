@@ -1,4 +1,4 @@
-import { Component, DestroyRef, Directive, ElementRef, afterNextRender, computed, effect, inject, input, output, untracked } from '@angular/core';
+import { Component, DestroyRef, Directive, ElementRef, afterEveryRender, computed, effect, inject, input, output, untracked } from '@angular/core';
 import { CoreModule } from '@c8y/ngx-components';
 import { CollapseDirective } from 'ngx-bootstrap/collapse';
 
@@ -143,24 +143,29 @@ export class FillDrawerDirective {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
 
   constructor() {
-    const destroyRef = inject(DestroyRef);
-    afterNextRender(() => {
+    let observer: ResizeObserver | undefined;
+    let frame = 0;
+    // A step's content, such as Add device's points, renders before it is in the drawer: the
+    // directive looks for the drawer after each render until it is there.
+    const watch = afterEveryRender(() => {
       const scroller = this.host.parentElement?.closest<HTMLElement>('.inner-scroll');
-      if (!scroller) {
+      if (!scroller || observer) {
         return;
       }
+      watch.destroy();
       const fit = () => this.fit(scroller);
-      let frame = requestAnimationFrame(fit);
-      const observer = new ResizeObserver(() => {
+      frame = requestAnimationFrame(fit);
+      observer = new ResizeObserver(() => {
         cancelAnimationFrame(frame);
         frame = requestAnimationFrame(fit);
       });
       observer.observe(scroller);
-      [...scroller.children].forEach(content => observer.observe(content));
-      destroyRef.onDestroy(() => {
-        observer.disconnect();
-        cancelAnimationFrame(frame);
-      });
+      [...scroller.children].forEach(content => observer!.observe(content));
+    });
+    inject(DestroyRef).onDestroy(() => {
+      watch.destroy();
+      observer?.disconnect();
+      cancelAnimationFrame(frame);
     });
   }
 

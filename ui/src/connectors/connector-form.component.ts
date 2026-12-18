@@ -3,7 +3,7 @@ import type { IManagedObject } from '@c8y/client';
 import { CoreModule, ModalService, Status } from '@c8y/ngx-components';
 import { gettext } from '@c8y/ngx-components/gettext';
 
-import type { Config } from '../generated/config-builder';
+import { type Config, getAt } from '../generated/config-builder';
 import { type PointSource, withNewDevice } from '../shared/add-device';
 import { type Installed, changedKeys, deviceBefore } from '../shared/file-changes';
 import type { FileCheckOptions } from '../shared/file-checks';
@@ -14,7 +14,8 @@ import { isCompactForm } from '../shared/layout';
 import type { KnownLibrary, LibraryCatalog } from '../shared/libraries';
 import { exportPointList } from '../shared/point-list';
 import { type PointView, contextOf, deviceLine, lookupOf, pointView } from '../shared/point-views';
-import { deviceRows, libraryRefs, removalText, withLibraryRef, withNewPoints, withoutPoints } from '../shared/points-model';
+import { deviceRows, libraryRefs, namespaceTable, removalText, withLibraryRef, withNewPoints, withScannedPoints, withoutPoints } from '../shared/points-model';
+import { deviceIds, deviceReads } from '../shared/scan-points';
 import { type FieldProblem } from '../shared/validation';
 import { AddDeviceDrawerComponent } from './drawers/add-device.drawer';
 import { AddPointsDrawerComponent } from './drawers/add-points.drawer';
@@ -80,7 +81,7 @@ let nextPanelId = 0;
                 <select class="form-control" [attr.aria-label]="'Device' | translate" (change)="selectDevice(+$any($event.target).value)">
                   @for (d of entries(); track d.index) {
                     <option [value]="d.index" [selected]="d.index === selected()">
-                      {{ d.name || ('Device' | translate) + ' ' + (d.index + 1) }} ({{ d.points }}){{ d.error ? ' !' : '' }}
+                      {{ d.name || ('Device' | translate) + ' ' + (d.index + 1) }} ({{ d.points }}){{ d.disabled ? ' · ' + ('Disabled' | translate) : '' }}{{ d.error ? ' !' : '' }}
                     </option>
                   }
                 </select>
@@ -150,18 +151,12 @@ export class ConnectorFormComponent {
   readonly checkOptions = input<FileCheckOptions>();
   /** Whether the user may add repository entries, for Save as library. */
   readonly canAddEntries = input(false);
-  /** The device to open, by name: the one Create from namespace was opened for. */
-  readonly openDevice = input<string>();
   /** On a gateway's tab: what the gateway has, for the marks of what is not installed yet. */
   readonly installed = input<Installed>();
   /** Writes an edit into the file; resolves with whether it went in. */
   readonly write = input.required<(config: Config) => Promise<boolean>>();
-  /** Add points, Browse server on device `d` (OPC UA). */
-  readonly pointsFromNamespace = output<number>();
   /** Add device's Save as library created this library in the repository. */
   readonly libraryCreated = output<KnownLibrary>();
-  /** The form shows `openDevice`, or a device the user chose since: the host drops it, so that a later edit doesn't open it. */
-  readonly deviceOpened = output<void>();
 
   readonly devicePanelId = `tdot-device-panel-${nextPanelId++}`;
   private readonly width = hostWidth();
@@ -231,6 +226,7 @@ export class ConnectorFormComponent {
       address: addressSummary(this.protocol(), device['protocol_address']) ?? '',
       points: deviceRows(this.config(), index, this.catalog()).length,
       error: errors.some(p => p.startsWith(`/device/${index}/`) || p === `/device/${index}`),
+      disabled: device['enabled'] === false,
       state: states?.get(index),
     }));
   });
@@ -293,14 +289,6 @@ export class ConnectorFormComponent {
       this.file();
       this.serverTypes.set(new Map());
     });
-    // A device to open: shown once it is in the file. Until then, and for one it never has, the first one shows.
-    effect(() => {
-      const name = this.openDevice();
-      const index = name === undefined ? -1 : this.devices().findIndex(d => d['name'] === name);
-      if (index >= 0) {
-        untracked(() => this.selectDevice(index));
-      }
-    });
     // With a gateway: the shown device's values, and the states of the others, at most six at a time.
     effect(() => {
       const names = this.devices().map(d => String(d['name'] ?? ''));
@@ -316,9 +304,6 @@ export class ConnectorFormComponent {
 
   selectDevice(index: number): void {
     this.selected.set(index);
-    if (this.openDevice() !== undefined) {
-      this.deviceOpened.emit();
-    }
   }
 
   openPoint({ key, from }: OpenPoint): void {
@@ -330,13 +315,9 @@ export class ConnectorFormComponent {
     this.showPoint({ config: addPoint(this.config(), this.selected()), key, isNew: true });
   }
 
-  /** Add points from Browse server, which is the namespace picker's page, a library or a list. */
+  /** Add points from the nodes of a namespace file (Browse server), a library or a list. */
   async addPointsFrom(source: PointSource): Promise<void> {
     const d = this.selected();
-    if (source === 'server') {
-      this.pointsFromNamespace.emit(d);
-      return;
-    }
     let added: string | undefined;
     const result = await this.drawers.open(AddPointsDrawerComponent, {
       source,
@@ -345,19 +326,56 @@ export class ConnectorFormComponent {
       rows: this.rows(),
       refs: libraryRefs(this.config(), d),
       catalog: this.catalog(),
+      ...(source === 'server' ? this.browseServer(d) : {}),
       returnFocus: () => (added ? this.table()?.focusPoints(added) : this.table()?.focusAdd()),
     });
     if (!result) {
       return;
     }
     const before = new Set(this.rows().map(r => r.key));
-    const next = 'library' in result ? withLibraryRef(this.config(), d, result.library) : withNewPoints(this.config(), d, result.points);
+    const next =
+      'library' in result
+        ? withLibraryRef(this.config(), d, result.library)
+        : result.namespaces
+          ? withScannedPoints(this.config(), d, result.points, result.namespaces)
+          : withNewPoints(this.config(), d, result.points);
     if (await this.write()(next)) {
       added = deviceRows(next, d, this.catalog()).find(r => !before.has(r.key))?.key;
       if (added) {
         this.table()?.reveal(added);
       }
     }
+  }
+
+  /**
+   * Browse server for device `d`: its server's namespace files first, and what it reads and the IDs
+   * it has. On a gateway's tab the gateway can scan it once its file there has the device.
+   */
+  private browseServer(d: number): Partial<AddPointsDrawerComponent> {
+    const name = this.deviceName();
+    const endpoint = getAt(this.config(), `/device/${d}/protocol_address/endpoint`);
+    return {
+      endpoints: endpoint ? [String(endpoint)] : [],
+      gateway: this.gateway(),
+      ...this.scanTarget(d, name),
+      reads: deviceReads(this.config(), d, this.catalog()),
+      ids: deviceIds(this.config(), d, this.catalog()),
+      table: namespaceTable(this.config(), d),
+      names: { config: this.config(), device: d, deviceType: this.deviceType(), protocol: this.protocol(), deviceName: name || undefined },
+    };
+  }
+
+  /**
+   * Whether the gateway's file has device `d`, by its name or its address as an unsent rename keeps it,
+   * and the name a scan finds it by there.
+   */
+  private scanTarget(d: number, name = String(getAt(this.config(), `/device/${d}/name`) ?? '')): { installed: boolean; scanDevice?: string } {
+    const installed = this.installed()?.config;
+    const before = installed && deviceBefore(installed, this.config(), d);
+    if (before === undefined) {
+      return { installed: false, scanDevice: name || undefined };
+    }
+    return { installed: true, scanDevice: String(getAt(installed, `/device/${before}/name`) ?? '') || name || undefined };
   }
 
   /** The point's drawer; closed, the focus goes to the row it showed last, or back to Add points. */
@@ -374,6 +392,7 @@ export class ConnectorFormComponent {
       device: d,
       gateway: this.gateway(),
       installed: installed && before !== undefined ? deviceRows(installed.config, before, this.catalog()) : undefined,
+      installedName: this.scanTarget(d).scanDevice,
       serverTypes: this.serverTypes,
       valuesOf: key => this.lastValues()?.get(key) ?? [],
       write: config => this.write()(config),

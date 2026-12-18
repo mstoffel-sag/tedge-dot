@@ -6,7 +6,8 @@ const files = (readdirSync(src, { recursive: true }) as string[]).filter(f => f.
 
 /** The text between the tags of a piece of a template. */
 const textOf = (html: string) => html.replace(/<(?:"[^"]*"|[^">])*>/g, '').trim();
-const isNamed = (tag: string) => /aria-label|\[id\]=|\sid=/.test(tag);
+/** A field hidden from screen readers, such as a tree row's checkbox whose row says its state, needs no name. */
+const isNamed = (tag: string) => /aria-label|\[id\]=|\sid=|aria-hidden="true"/.test(tag);
 
 describe('the templates', () => {
   it('name every checkbox, radio button and switch: by its label\'s text or by aria-label', () => {
