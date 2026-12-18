@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { canOpenInEditor, checkUpload } from './upload';
+import { LibraryCatalog } from './libraries';
+import { canOpenInEditor, checkUpload, uploadedLibraries } from './upload';
 
 const repo = join(__dirname, '..', '..', '..');
 const read = (...path: string[]) => readFileSync(join(repo, ...path), 'utf8');
@@ -37,6 +38,39 @@ describe('checkUpload', () => {
     const library = (point: string) => `[library]\nprotocol = "opcua"\n[[point]]\nid = "a"\ndatatype = "float64"\naddress = { node_id = "ns=2;s=a" }\n${point}\n`;
     expect(checkUpload('x.toml', library('meta.alarm = { when = { above = "" } }')).status).toBe('problems');
     expect(checkUpload('x.toml', library('grouping = { by = "sample" }')).status).toBe('ready');
+  });
+
+  describe('point libraries a connector file names', () => {
+    const pump = (refs: string) => `[connector]
+protocol     = "modbus"
+service_name = "tedge-dot-pump"
+
+[[device]]
+name             = "Pump01"
+protocol_address = { transport = "tcp", host = "10.0.0.5", port = 502, unit_id = 1 }
+points_from      = ${refs}
+`;
+    const catalog = new LibraryCatalog([{ protocol: 'modbus', name: 'acme-meter', source: 'repository' }]);
+
+    it('refuses a path, also without a catalog', () => {
+      for (const known of [catalog, undefined]) {
+        const check = checkUpload('pump.toml', pump('["../acme-meter.toml"]'), known);
+        expect(check.status).toBe('problems');
+        expect(check.reason).toMatch(/is a path; reference a point library by its name/);
+      }
+    });
+
+    it('refuses a name no library of the protocol has, and accepts a known one', () => {
+      expect(checkUpload('pump.toml', pump('["acme-v2"]'), catalog)).toMatchObject({ status: 'problems', reason: expect.stringMatching(/no modbus point library is named "acme-v2"/) });
+      expect(checkUpload('pump.toml', pump('["acme-meter"]'), catalog).status).toBe('ready');
+    });
+
+    it('knows a library of the same upload', () => {
+      const library = { text: '[library]\nprotocol = "modbus"\n\n[[point]]\nid = "energy"\ndatatype = "uint16"\naddress = { table = "holding", address = 3, count = 1 }\n' };
+      const first = [{ check: checkUpload('pump-base.toml', library.text, catalog), text: library.text }];
+      expect(checkUpload('pump.toml', pump('["pump-base"]'), catalog).status).toBe('problems');
+      expect(checkUpload('pump.toml', pump('["pump-base"]'), catalog.with(uploadedLibraries(first)))).toMatchObject({ status: 'ready', reason: '' });
+    });
   });
 
   it('adds a point library as a library of its protocol', () => {
