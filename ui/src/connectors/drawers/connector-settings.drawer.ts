@@ -6,7 +6,7 @@ import { groupingOf } from '../../generated/batch';
 import { SCHEMA, getAt, protocolInfo, type Config } from '../../generated/config-builder';
 import { OUTPUTS, POLICIES } from '../../generated/form-options';
 import { withProtocol } from '../../shared/form-model';
-import { pairError, pairOf, securityPairs, switchDefaultPair } from '../../shared/opcua-security';
+import { pairError, pairHint, pairOf, securityPairs, switchDefaultPair } from '../../shared/opcua-security';
 import { type LeftPolicies, switchGroupBy } from '../../shared/transmit';
 import { FORM_COLUMNS, FormFieldComponent, FormInputComponent, FormShapeComponent, FormState, type InputOption, PROTOCOL_OPTIONS } from '../form-parts';
 import { TransmitComponent } from '../points/transmit.component';
@@ -76,7 +76,8 @@ const SECURITY_KEYS = ['security_policy', 'security_mode', 'allow_deprecated_sec
               kind="choice"
               [options]="pairs"
               [value]="pair()"
-              [placeholder]="'None' | translate"
+              [placeholder]="'Not set' | translate"
+              [hint]="pairHint() | translate"
               [error]="pairError()"
               [columns]="columns"
               (valueChange)="setPair($any($event))"
@@ -156,6 +157,8 @@ export class ConnectorSettingsDrawerComponent extends SettingsDrawer {
   /** The switch a deprecated pair needs; it stays while it is on, as the devices use it too. */
   readonly showsDeprecated = computed(() => !!pairOf(this.copy()['connection'])?.deprecated || this.state.value('/connection/allow_deprecated_security') !== undefined);
   readonly pairError = computed(() => pairError(this.state.errors(), '/connection'));
+  /** What applies when the default security is not set. */
+  readonly pairHint = computed(() => pairHint(this.state.config(), undefined));
   readonly pair = computed(() => pairOf(this.copy()['connection'])?.value);
   readonly serviceHint = computed(() =>
     this.fileName && this.connector()['service_name'] === `tedge-dot-${this.fileName}` ? 'From the file name' : undefined
