@@ -33,7 +33,7 @@ lost. The call's read time SHALL be stamped when the call completes (contract §
 
 #### Scenario: OPC UA blocks in flight
 - **WHEN** one OPC UA device has 20,000 polled nodes, the server is `ot-conformance serve opcua` behind a 20 ms round trip, and `max_inflight = 4`
-- **THEN** one connector instance reads at least 70,000 readings/s, and each pass is one measurement under `group_by = "time"`
+- **THEN** one connector instance reads at least 70,000 readings/s, and each pass is one measurement under `by = "time"`
 
 #### Scenario: A failed block
 - **WHEN** one of four blocks in flight is refused by the server

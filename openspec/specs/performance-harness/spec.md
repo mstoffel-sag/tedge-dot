@@ -97,8 +97,8 @@ reported separately and SHALL NOT be included in the connector, broker or mapper
 `samples-push`, `samples-push-jitter`, `samples-latency`, `opcua-polled`, `native-polled`,
 `native-flows`, `native-push-jitter`, `polled-latency` and `opcua-latency`, each with its connector setup, whether the `ot-*` flows
 are installed in the mapper's flows directory, rates and window. A scenario MAY set
-`output = "measurements"`, a list of `group_by` policies (`"time"`, `"frame:<window>"`,
-`"sample:<every>"` or `"sample:<every>:<aggregate>,..."` for a `batch.aggregate` list, one run
+`output = "group"`, a list of `group_by` policies (`"time"`, `"frame:<window>"`,
+`"sample:<every>"` or `"sample:<every>:<aggregate>,..."` for a `grouping.aggregate` list, one run
 each) and an `alarm_share` of points that declare an alarm. Every
 baseline scenario SHALL run with `IMPL=rust` and `IMPL=c` from the same generated
 configuration, unless the scenario restricts its implementations with `impls`, which the
@@ -109,7 +109,7 @@ three times per implementation and write the median of each metric to
 The repository SHALL contain a baseline of `main` for both implementations from at least one
 host.
 
-In measurement output a run SHALL count readings by the values inside the thin-edge
+In grouped output a run SHALL count readings by the values inside the thin-edge
 measurements, by each measurement's own `time`, SHALL report the values per measurement
 message, and SHALL report as missing the values that did not reach Cumulocity.
 
@@ -131,11 +131,11 @@ message, and SHALL report as missing the values that did not reach Cumulocity.
 
 #### Scenario: Aggregated sample run
 - **WHEN** a scenario's `group_by` lists `"sample:1s:mean,min,max"`
-- **THEN** that run's connector configuration sets `batch = { group_by = "sample", every = "1s", aggregate = ["mean", "min", "max"] }`
+- **THEN** that run's connector configuration sets `grouping = { by = "sample", every = "1s", aggregate = ["mean", "min", "max"] }`
 
 #### Scenario: Latency-bound polling
 - **WHEN** `polled-latency` runs
-- **THEN** 64 bench devices on separate endpoints are polled every second with 20 ms per 500-point block in measurement output, and the result line records the connector's `max_inflight` and `max_inflight_total`
+- **THEN** 64 bench devices on separate endpoints are polled every second with 20 ms per 500-point block in grouped output, and the result line records the connector's `max_inflight` and `max_inflight_total`
 
 #### Scenario: Latency-bound OPC UA device
 - **WHEN** `opcua-latency` runs

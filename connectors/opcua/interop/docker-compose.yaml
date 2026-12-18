@@ -5,7 +5,7 @@
 # php-opcua/uanetstandard-test-suite (MIT, over OPC Foundation MIT 1.00). Upstream publishes
 # an amd64-only image that aborts under qemu, so we build their unmodified Dockerfile from a
 # pinned tag for both architectures and publish it ourselves; see
-# openspec/changes/opcua-reference-server-interop/design.md.
+# openspec/changes/archive/2026-12-17-opcua-reference-server-interop/design.md.
 #
 # One image, five profiles -- everything is env-driven, so a profile is just a set of
 # variables. `ref-all` alone serves 11 endpoints (every policy x mode).

@@ -3,8 +3,8 @@
 | Field | Value |
 | --- | --- |
 | Status | **Normative draft** |
-| Version | 0.5.0 |
-| Date | 2026-11-12 |
+| Version | 0.6.0 |
+| Date | 2026-12-17 |
 | Schemas | [schemas/](schemas/) · [asyncapi.yaml](asyncapi.yaml) |
 
 This document defines the **OT Connector Contract**: the protocol-neutral interface every
@@ -51,6 +51,8 @@ up naturally. `<device>` is the thin-edge entity id segment for the device
 | Purpose | Direction | Topic | Retained |
 | --- | --- | --- | --- |
 | Sample (read result) | connector → broker | `te/device/<device>/ot/<protocol>/sample/<point>` | no |
+| Measurement (grouped output only, §5.5) | connector → broker | `te/device/<device>///m/<type>` | no |
+| Measurement units (grouped output only, §5.5) | connector → broker | `te/device/<device>///m/<type>/meta` | yes |
 | Connector status | connector → broker | `te/device/main/service/<service>/status/health` | yes |
 | Device link status | connector → broker | `te/device/<device>/ot/<protocol>/status/link` | yes |
 | Capability descriptor | connector → broker | `te/device/main/service/<service>/ot/capabilities` | yes |
@@ -71,8 +73,9 @@ Notes:
   state-machine transitions defined in §6.
 
 > Flows are responsible for re-publishing samples into the standard
-> `te/device/<device>///m|e|a/...` topics. The connector itself MUST NOT publish to the
-> `m/`, `e/`, or `a/` channels.
+> `te/device/<device>///m|e|a/...` topics. The connector itself MUST NOT publish to the `e/` or
+> `a/` channels, and publishes to `m/` only in grouped output (§5.5), where the SDK runtime does
+> it; a protocol module never does.
 
 ## 3. Configuration model
 
@@ -208,6 +211,7 @@ keeping the configuration it has when the file cannot be used.
 | `grouping` | object | no | The point's **grouping policy** in grouped output: `by` (`"time"`, `"frame"` with a `window`, or `"sample"` with an `every` and an optional `aggregate`). Merged key by key over the device's and `[connector]`'s `grouping`. `batch`, with `group_by` for `by`, is its deprecated name. See §5.5. |
 | `sample` | boolean | no | In grouped output, `true` keeps publishing the point's samples for a consumer other than the flows, and `false` publishes none even when a flow would read them. Unset, the runtime decides. See §5.5. |
 | `enabled` | boolean | no | Default `true`. `false` keeps the definition but leaves the point out of the device (§3.3) — how a site switches off one point of a library it does not own (§3.4). |
+| `address` | object | yes | **Protocol-specific**; shape defined by the connector spec. |
 
 **Access.** `access` states what the connector may do with the point:
 
@@ -224,7 +228,6 @@ operation rather than a value — an OPC UA method, for instance — and is call
 `call-method` verb (§6.6). It is not a value, so it is never a parameter (§5.2) and declares
 none of the value fields (§3.3). Only a connector listing `call-method` in its capability
 descriptor (§7) accepts such points.
-| `address` | object | yes | **Protocol-specific**; shape defined by the connector spec. |
 
 `name` and `description` are **not** echoed in the sample envelope: they are static per point,
 so the connector publishes them once in its retained capability descriptor (§7) instead of on
@@ -265,7 +268,8 @@ runtime interprets it.
 
 `device.protocol_address`, `connection`, and `point.address` are **opaque to the contract**:
 their shape is defined by each [connector spec](../connectors/). The contract only requires
-that they are objects and that each connector documents and schema-validates them.
+that they are objects and that each connector documents and schema-validates them. A point
+library's `namespaces` (§3.4) is the one protocol-specific key outside them.
 
 ### 3.3 Validation rules
 
@@ -668,8 +672,9 @@ Test vectors both SDKs run are in [test-vectors/map/](test-vectors/map/).
 
 ## 5. The sample envelope
 
-Every successful or failed read produces exactly one **sample** message on
-`te/device/<device>/ot/<protocol>/sample/<point>`. JSON Schema:
+Every successful or failed read produces one **sample** message on
+`te/device/<device>/ot/<protocol>/sample/<point>`, unless the point's reporting policy withholds
+it (§5.3) or the point publishes no samples in grouped output (§5.5). JSON Schema:
 [schemas/sample.schema.json](schemas/sample.schema.json).
 
 The envelope is protocol-neutral; only the `addr` object is protocol-specific (it echoes the
@@ -707,7 +712,7 @@ native address so flows can route or debug). The example below uses Modbus to ma
 | `datatype` | string | when `typed` | The primitive type decoded. |
 | `value` | number \| boolean \| string | when `quality = good` | Decoded value (`typed`) — absent for `raw`. |
 | `value_repr` | `"number"` \| `"boolean"` \| `"string"` | when `value` present | Tells flows how to interpret `value`. For a mapped point (§4.3) it is the map's output type, while `datatype` still names the device primitive. |
-| `raw` | string (hex, space-grouped per word) | yes | The bytes read; always present in both modes. For a structured value read in `raw` mode it is the encoded body, and the connector's spec says how `addr` identifies its type. |
+| `raw` | string (hex, space-grouped per word) | yes | The bytes read; always present in both modes, and an empty string when the read returned none, as a failed read does. For a structured value read in `raw` mode it is the encoded body, and the connector's spec says how `addr` identifies its type. |
 | `quality` | `"good"` \| `"bad"` \| `"stale"` | yes | See §5.1. |
 | `unit` | string | no | Echo of the point's `unit` hint. |
 | `access` | `"read"` \| `"write"` \| `"read_write"` | no | Echo of the point's declared `access` (SDK runtimes always set it). Lets consumers tell writable points apart without the configuration file (§5.2). |
@@ -728,9 +733,12 @@ native address so flows can route or debug). The example below uses Modbus to ma
 | `stale` | Last good value re-emitted because a refresh failed but cached data exists. | yes |
 
 - In `raw` mode there is no `value`; the payload is the `raw` hex. `quality` still applies
-  (a failed raw read is `bad` with no `raw`, or `raw` omitted).
+  (a failed raw read is `bad` with an empty `raw`).
 - A connector MUST publish `bad` samples for failed reads rather than silently dropping
-  them, so flows and operators can react. A connector MAY rate-limit repeated `bad` samples.
+  them, so flows and operators can react. The reporting policy (§5.3) applies to them too: the
+  change to `bad` is always published, repeats as the policy says. A connector MAY rate-limit
+  repeated `bad` samples. In grouped output, a failed read of a point that publishes no samples
+  (§5.5) only leaves its series out.
 
 ### 5.2 Parameters (writable points as device state)
 
@@ -1404,7 +1412,7 @@ same fields with its own values (and typically `"subscribe": true`):
   "modes": ["raw", "typed"],
   "datatypes": ["bool", "int16", "uint16", "int32", "uint32", "float32", "float64"],
   "point_kinds": ["coil", "discrete_input", "holding_register", "input_register"],
-  "command_verbs": ["write", "set-config", "define-device", "remove-device"],
+  "command_verbs": ["write", "write-batch", "set-config", "define-device", "remove-device"],
   "features": ["polling", "bitfield", "management"],
   "subscribe": false,
   "point_labels": [
@@ -1428,6 +1436,7 @@ same fields with its own values (and typically `"subscribe": true`):
 
 | Field | Meaning |
 | --- | --- |
+| `version` | The connector's own release version, not the contract version (§10). |
 | `modes` | Output modes supported. MUST include at least one of `raw`/`typed`. |
 | `datatypes` | Subset of §4 the connector can decode in `typed` mode. |
 | `point_kinds` | Protocol-specific kinds the connector understands (free strings, documented per spec). |
@@ -1445,7 +1454,7 @@ Tooling and the conformance suite use the descriptor to decide which tests apply
 
 The descriptor is retained, so it MUST be republished whenever something it reports changes.
 Everything except `point_labels`, `parameter_keys`, `methods`, `reports`, `outputs` and `endpoints` is a property of the connector build and so
-is published once at startup; those five follow the configuration, and a connector MUST therefore republish
+is published once at startup; those six follow the configuration, and a connector MUST therefore republish
 the descriptor after a management command (§6.3) changes it — a retained message describing the
 configuration as it was at startup is worse than none. Note also that labelling every point of
 a large list has a size: two hundred fully labelled points add on the order of ten kilobytes to
@@ -1537,9 +1546,11 @@ samples whichever runtime a gateway runs:
 5. **A dead subscription** on a device that also has polled points does not change the link,
    which the polls judge: the device keeps being polled and is re-subscribed. A push-only
    device's link is judged by its subscription, as rule 1 says. Where an open transport says
-   nothing about the other side (a CAN socket opens on a dead bus), the subscription counts as
-   live once it has delivered something: a device that stays silent after it was first connected
-   is `degraded` after a short grace period. If the connection went with the
+   nothing about the other side but traffic is expected (a CAN socket opens on a dead bus), the
+   module counts the subscription as live once it has delivered something: a device that stays
+   silent after it was first connected is `degraded` after a short grace period. Where silence
+   is normal (a device with only SNMP traps), it is live while the module's listener runs. The
+   connector spec says which applies. If the connection went with the
    subscription, rule 1 applies.
 6. **A device with nothing to read** (only write-only points and methods, §3.1) has no read to
    wait for: a reconnect that succeeds publishes `connected`. No failed read shows that its
@@ -1585,9 +1596,9 @@ accepts the connection and answers nothing (check B5, silent peer).
 
 ## 10. Versioning
 
-- This contract is versioned (`Version` header). Connectors declare the contract version they
-  target in their capability descriptor's `version` (their own version) and SHOULD document
-  the contract version they implement in their spec.
+- This contract is versioned (`Version` header). The capability descriptor's `version` (§7) is
+  the connector's own release version, not the contract's; a connector SHOULD document the
+  contract version it implements in its spec.
 - Backward-incompatible changes to topics, required fields, or the command state machine
   require a new contract major version and an [RFC](../community/community-model.md).
 
@@ -1595,7 +1606,8 @@ accepts the connection and answers nothing (check B5, silent peer).
 
 A connector is **contract-conformant** when it:
 
-1. publishes valid samples (§5) for every configured point in its declared modes,
+1. publishes valid samples (§5), or in grouped output series (§5.5), for every configured
+   readable point in its declared modes,
 2. publishes a valid capability descriptor (§7) and health/status (§8),
 3. implements the `write` verb (§6) for all writable points (SDK-based connectors get
    `write-batch` for free),
