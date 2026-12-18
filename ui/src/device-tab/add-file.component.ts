@@ -180,7 +180,7 @@ export class AddFileComponent {
   /** A managed file missing on the gateway, to give content to. */
   fixed?: ManagedFile;
   /** A file to add, with its content. */
-  onCreated: (text: string, source?: EntrySource, file?: ManagedFile) => void = () => undefined;
+  onCreated: (text: string, source?: EntrySource, file?: ManagedFile, uploaded?: string) => void = () => undefined;
   /** A file declared as one that is already on the gateway, with the snapshot request for it. */
   onDeclared: (file: ManagedFile, operationId: string) => void = () => undefined;
 
@@ -192,6 +192,8 @@ export class AddFileComponent {
   readonly busy = signal(false);
   readonly entry = signal<IManagedObject | undefined>(undefined);
   readonly uploaded = signal<string | undefined>(undefined);
+  /** The name of the uploaded file, which the pane shows as where the content came from. */
+  private uploadedName?: string;
   readonly gatewayTerm = signal('');
   readonly gateways = signal<IManagedObject[]>([]);
   readonly otherGatewayId = signal<string | undefined>(undefined);
@@ -310,6 +312,7 @@ export class AddFileComponent {
   }
 
   private setUpload(fileName: string | undefined, text: string | undefined): void {
+    this.uploadedName = fileName;
     const { name, fromUpload } = nameAfterUpload({ name: this.name(), fromUpload: this.nameFromUpload }, fileName);
     this.name.set(name);
     this.nameFromUpload = fromUpload;
@@ -377,7 +380,7 @@ export class AddFileComponent {
       if (content === undefined) {
         return;
       }
-      this.onCreated(content.text, content.source, file);
+      this.onCreated(content.text, content.source, file, content.uploaded);
       this.ref.hide();
     } catch (e) {
       alertFailure(this.alert, e);
@@ -387,7 +390,7 @@ export class AddFileComponent {
   }
 
   /** The new file's text, and the entry it came from; a copy's service name follows the new name. */
-  private async content(file: ManagedFile): Promise<{ text: string; source?: EntrySource } | undefined> {
+  private async content(file: ManagedFile): Promise<{ text: string; source?: EntrySource; uploaded?: string } | undefined> {
     const follow = (text: string, from?: string) =>
       file.kind === 'connector' ? (followFileName(text, file.name, from ? serviceNameOf(from) : undefined)?.text ?? text) : text;
     switch (this.start()) {
@@ -402,7 +405,7 @@ export class AddFileComponent {
         return { text: follow(text, fileOfType(entry['configurationType'])?.name), source: { entryId: String(entry.id), name: String(entry['name'] ?? '') } };
       }
       case 'upload':
-        return this.uploaded() === undefined ? undefined : { text: this.uploaded()! };
+        return this.uploaded() === undefined ? undefined : { text: this.uploaded()!, uploaded: this.uploadedName };
       case 'copy': {
         const picked = this.copyTypes().find(t => t.type === this.copyType());
         if (!picked) return undefined;

@@ -1022,8 +1022,8 @@ export class FilePaneComponent {
         device: this.device(),
         fixed: f.file,
         existing: this.files.files().map(o => o.file.type),
-        onCreated: (text: string, source?: { entryId: string; name: string }) => {
-          this.files.saveDraft(f.file.type, { text, base: '', started: new Date().toISOString(), kind: f.file.kind, protocol: f.file.protocol, isNew: true, source });
+        onCreated: (text: string, source?: { entryId: string; name: string }, _file?: unknown, uploaded?: string) => {
+          this.files.saveDraft(f.file.type, { text, base: '', started: new Date().toISOString(), kind: f.file.kind, protocol: f.file.protocol, isNew: true, source, uploaded });
           this.text.set(text);
         },
       },

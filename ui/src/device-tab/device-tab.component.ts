@@ -245,9 +245,9 @@ export class DeviceTabComponent implements OnInit {
       initialState: {
         device: this.device(),
         existing: this.files.files().map(f => f.file.type),
-        onCreated: (text: string, source?: EntrySource, file?: ManagedFile) => {
+        onCreated: (text: string, source?: EntrySource, file?: ManagedFile, uploaded?: string) => {
           if (!file) return;
-          this.files.saveDraft(file.type, { text, base: '', started: new Date().toISOString(), kind: file.kind, protocol: file.protocol, isNew: true, source });
+          this.files.saveDraft(file.type, { text, base: '', started: new Date().toISOString(), kind: file.kind, protocol: file.protocol, isNew: true, source, uploaded });
           this.open(file.type);
         },
         onDeclared: (file: ManagedFile, operationId: string) => {
