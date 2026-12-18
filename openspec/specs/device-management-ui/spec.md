@@ -912,8 +912,9 @@ in Pump01". While a search leaves some out, the title SHALL say how many of them
 of 24 in Pump01".
 
 Each row SHALL end in Edit, which opens the point as "Point drawer" describes, and, for a point of
-the device's own, in Delete. On a wide screen, Delete SHALL show while the pointer is over the row
-or the focus is on it. Inherited points SHALL carry their library's name and SHALL have Edit only.
+the device's own, in Delete. Delete SHALL always show, also on a wide screen, where a Delete that
+shows only while the pointer is over the row reads as missing. Inherited points SHALL carry their
+library's name, as text in the row, and SHALL have Edit only.
 Deleting a point that overrides an inherited one SHALL bring the library's point back.
 
 Every point SHALL be selectable. While points are selected, a bar SHALL cover the grid's header with
@@ -1017,9 +1018,10 @@ measurement, alarm, event and parameter in `meta` and the address of a value; fo
 address of a method. Changing it back before Apply SHALL bring them back. The data type field SHALL
 show the node's data type on the server, or the type of a structure's field, when Browse read it in
 a namespace file. It belongs to the node: another node ID, also one typed by hand, SHALL not show
-it. Advanced SHALL hold the name, the description, the scaling, the value map, whether the point is
-enabled, the protocol's rarer keys and "Also set, kept as is". An inherited point's drawer SHALL be
-read-only, as "Library references" describes.
+it. Advanced SHALL hold the name, the description, the scaling, the value mode, whether the point
+is enabled, the protocol's rarer keys and "Also set, kept as is", and SHALL say when the point has a
+value map, which is edited in the TOML view. An inherited point's drawer SHALL be read-only, as
+"Library references" describes.
 
 For OPC UA, Browse, next to the node ID, SHALL show a namespace file as a tree in the drawer, in
 place of the point's sections: the newest one of the device's endpoint, or in a point library on a
@@ -1848,8 +1850,9 @@ only one, and SHALL say in a few words how to go on without points where a sourc
 
 For points from the server or a list, what each becomes in Cumulocity SHALL be suggested by rules,
 not by AI, and SHALL be changeable before Next: a method becomes a Method, a writable value a
-Parameter without a measurement, a boolean whose name contains `alarm`, `fault`, `error` or `trip`
-an Alarm, any other number or boolean a Measurement, and a text an Event. A point set to Alarm SHALL
+Parameter without a measurement, a boolean with a word in its name that starts with `alarm`,
+`fault`, `error` or `trip` an Alarm (`PumpFault`, `MotorTripped`, but not `UseDefault` or
+`StripSpeed`), any other number or boolean a Measurement, and a text an Event. A point set to Alarm SHALL
 get the condition a new alarm starts with, and while that has no limit or value, its row SHALL say
 Value needed, which the user enters in the point's drawer after Add. Save as library SHALL be
 offered to users who can add repository entries: when the device is added, it SHALL save the points
@@ -2351,13 +2354,19 @@ scan again with it paused when a scan failed because the server had no session l
 - **THEN** the dialog explains it and offers *Scan with the connector paused*, which repeats the scan with the same scope and `pause_connector`
 
 ### Requirement: Save and send
-The editor SHALL say that saving changes only the repository, and SHALL offer *Save and send*, which
-saves and opens the send dialog for the saved entry, preset to the gateway the editor was opened
-for (from its OT connectors tab, or from a scan of that gateway).
+Opened without a gateway, the editor SHALL say that saving changes only the repository, and SHALL
+offer *Save and send*, which saves and opens the send dialog for the saved entry. Opened for a
+gateway, from its OT connectors tab or from a scan of that gateway, Save SHALL open the send dialog
+preset to that gateway, as "Creating a file for a gateway" describes, and there SHALL be no separate
+*Save and send*.
 
 #### Scenario: Points added for a scanned device
-- **WHEN** a user adds points from a scan of ThinEdgeChicago and selects *Save and send*
-- **THEN** the entry is saved and sent to ThinEdgeChicago, with the point libraries it needs
+- **WHEN** a user adds points from a scan of ThinEdgeChicago and selects Save
+- **THEN** the entry is saved, and the send dialog sends it to ThinEdgeChicago, with the point libraries it needs
+
+#### Scenario: Editor without a gateway
+- **WHEN** a user opens an entry from the OT connectors page
+- **THEN** the editor says that Save stores the file in the repository only, and offers *Save and send*, whose send dialog asks for a gateway
 
 ### Requirement: Secrets on screen
 The plugin SHALL hide the values of passwords, tokens and communities on screen until the user
