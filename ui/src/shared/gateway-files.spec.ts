@@ -343,6 +343,7 @@ describe('draftIsInstalled', () => {
     const reading = pump({ operations: [written, missing, requestOp('3', '2026-12-12T11:00:00Z', 'EXECUTING')], drafts });
     expect(reading.status.kind).toBe('reading');
     expect(draftIsInstalled(reading, '[connector]\n')).toBe(false);
+    expect(reading.changes.map(c => c.title)).toEqual(['New file']);
     const failed = pump({ operations: [written, sendOp('4', '2026-12-12T12:00:00Z', 'FAILED')], drafts });
     expect(failed.status.kind).toBe('failed');
     expect(draftIsInstalled(failed, '[connector]\n')).toBe(false);

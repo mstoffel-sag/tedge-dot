@@ -70,6 +70,11 @@ export interface GatewayFile {
   /** The places where the draft differs from the gateway's content, or its base while that isn't loaded. */
   changes: readonly FileChange[];
   draft?: Draft;
+  /**
+   * The gateway has no file at its path: it is Not on gateway, or is being read again after it was,
+   * so its change is a new file also while the read runs.
+   */
+  absent?: true;
 }
 
 const RUNNING = new Set(['PENDING', 'EXECUTING']);
@@ -235,10 +240,14 @@ export function gatewayFiles(inputs: GatewayInputs): GatewayFile[] {
     const send = lastSend(inputs, file.type);
     const source = sourceOf(send, inputs.snapshots.get(file.type), inputs.sameAsSent?.get(file.type));
     const status = statusOf(file.type, inputs.operations, send, source);
-    // A file that is Not on gateway is one change, a new file, whatever content the tab has of it.
-    const before = status.kind === 'missing' ? '' : ((source && inputs.textOf?.(source)) ?? draft?.base ?? '');
+    // A file that is Not on gateway is one change, a new file, whatever content the tab has of it,
+    // also while a read of it runs: until the read says otherwise, the gateway still lacks it.
+    const absent =
+      status.kind === 'missing' ||
+      (status.kind === 'reading' && missingOnGateway(inputs.operations.filter(op => !RUNNING.has(op.status ?? '')), file.type));
+    const before = absent ? '' : ((source && inputs.textOf?.(source)) ?? draft?.base ?? '');
     const changes = draft ? fileChanges(before, draft.text, inputs.catalog) : [];
-    return { file, status, ...(source ? { source } : {}), changes, ...(draft ? { draft } : {}) };
+    return { file, status, ...(source ? { source } : {}), changes, ...(draft ? { draft } : {}), ...(absent ? { absent: true as const } : {}) };
   });
 }
 

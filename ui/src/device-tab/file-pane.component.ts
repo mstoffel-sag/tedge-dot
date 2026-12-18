@@ -605,7 +605,7 @@ export class FilePaneComponent {
   /** What the change started from: the draft's base, else the gateway's content. */
   readonly base = computed(() => this.file().draft?.base ?? this.gatewayText() ?? '');
   /** Whether the gateway has no file to compare with: a new file, or one Not on gateway. */
-  private readonly noGatewayFile = computed(() => ['new', 'missing'].includes(this.file().status.kind));
+  private readonly noGatewayFile = computed(() => this.file().status.kind === 'new' || !!this.file().absent);
   /** What Changes and Install compare the change with: the gateway's content now, else the base; nothing for a file not on the gateway. */
   readonly before = computed(() => (this.noGatewayFile() ? '' : (this.gatewayText() ?? this.base())));
   /** What the form marks as not installed yet: the differences from the gateway's content. A file not on the gateway has no marks. */
