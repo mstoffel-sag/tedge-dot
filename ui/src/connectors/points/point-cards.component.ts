@@ -4,7 +4,7 @@ import { gettext } from '@c8y/ngx-components/gettext';
 
 import type { Config } from '../../generated/config-builder';
 import type { NewKinds } from '../../shared/file-changes';
-import { type PointContext, hintFor, measurementNamesInForce } from '../../shared/in-force';
+import { type PointContext, hintFor, isGrouped, measurementNamesInForce } from '../../shared/in-force';
 import {
   type AlarmSpec,
   type CardKind,
@@ -342,7 +342,12 @@ export class PointCardsComponent {
   }
 
   nameHint(key: 'type' | 'fragment' | 'series'): string | undefined {
-    return this.ownNames()[key] === undefined ? hintFor(this.names()[key]) : undefined;
+    if (this.ownNames()[key] !== undefined) {
+      return undefined;
+    }
+    const inForce = this.names()[key];
+    // In single output the gateway's measurement flow names what the point leaves open.
+    return inForce.source === 'default' && !isGrouped(this.context().config) ? "The gateway's ot-measurement settings apply" : hintFor(inForce);
   }
 
   /**
