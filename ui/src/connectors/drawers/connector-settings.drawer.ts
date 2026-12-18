@@ -95,7 +95,7 @@ const SECURITY_KEYS = ['security_policy', 'security_mode', 'allow_deprecated_sec
         fold="/connector/advanced"
         [defaultOpen]="advancedOpen()"
         [description]="advancedOpen() ? 'Open because a value is set' : ''"
-        [summary]="'Output, requests in flight, MQTT broker, timeouts'"
+        [summary]="'Output, requests in flight, MQTT broker, timeouts, measurement names'"
       >
         <tdot-field path="/connector/output" [label]="'Output' | translate" kind="choice" [options]="outputs()" />
         <tdot-field path="/connector/max_inflight" [label]="'Requests in flight per device' | translate" kind="integer" [placeholder]="'4'" />
@@ -109,6 +109,12 @@ const SECURITY_KEYS = ['security_policy', 'security_mode', 'allow_deprecated_sec
           <tdot-field path="/connector/measurement/type" [label]="'Measurement type' | translate" [placeholder]="protocol()" />
           <tdot-field path="/connector/measurement/fragment" [label]="'Measurement fragment' | translate" [hint]="'Empty: the type' | translate" />
           <tdot-field path="/connector/measurement/point_separator" [label]="'Point separator' | translate" [hint]="'Empty: off' | translate" />
+          <tdot-field path="/connector/measurement/series" [label]="'Measurement series' | translate" [hint]="'Empty: the point id' | translate" />
+          @if (state.value('/connector/measurement/group') !== undefined) {
+            <p class="col-xs-12 text-warning-dark small">
+              <code>measurement.group = "{{ state.value('/connector/measurement/group') }}"</code> {{ 'is deprecated: set the type and fragment.' | translate }}
+            </p>
+          }
         }
         @if (deprecatedOutput(); as replacement) {
           <div class="col-xs-12">

@@ -172,7 +172,7 @@ export class DeviceSettingsDrawerComponent extends SettingsDrawer implements OnI
   readonly advancedOpen = computed(() => this.advancedPaths().some(p => this.state.value(p) !== undefined) || this.state.hasErrorAt(this.advancedPaths()));
   readonly advancedSummary = computed(() =>
     this.protocol() === 'opcua'
-      ? 'Cyclic read rate, sampling interval, transmit, namespaces, certificate checks, requests in flight, password file, disable the device'
+      ? 'Cyclic read rate, sampling interval, transmit, requests in flight, default value mode, namespaces, password file, certificate checks, deprecated security, plaintext passwords, disable the device'
       : 'Cyclic read rate, transmit, requests in flight, default value mode, disable the device'
   );
 
