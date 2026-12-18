@@ -122,6 +122,19 @@ describe('checkFile', () => {
     });
   });
 
+  it('makes a second device of the same name a problem, a disabled one included', () => {
+    const two = `${PUMP('["pump-base"]')}
+[[device]]
+name             = "Pump01"
+enabled          = false
+protocol_address = { endpoint = "opc.tcp://127.0.0.1:4841/" }
+points_from      = ["pump-base"]
+`;
+    const r = checkFile('connector', two, { catalog });
+    expect(r.fields.map(f => [f.path, f.message])).toEqual([['/device/1/name', 'The file has a device of that name']]);
+    expect(checkFile('connector', two.replace(/"Pump01"\nenabled/, '"Pump02"\nenabled'), { catalog }).fields).toEqual([]);
+  });
+
   it('reports a syntax error', () => {
     const r = checkFile('connector', '[connector', { catalog });
     expect(r.syntax).toBeDefined();
