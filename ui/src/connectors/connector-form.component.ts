@@ -81,7 +81,7 @@ let nextPanelId = 0;
                 <select class="form-control" [attr.aria-label]="'Device' | translate" (change)="selectDevice(+$any($event.target).value)">
                   @for (d of entries(); track d.index) {
                     <option [value]="d.index" [selected]="d.index === selected()">
-                      {{ d.name || ('Device' | translate) + ' ' + (d.index + 1) }} ({{ d.points }}){{ d.error ? ' !' : '' }}
+                      {{ d.name || ('Device' | translate) + ' ' + (d.index + 1) }} ({{ d.points }}){{ d.disabled ? ' · ' + ('Disabled' | translate) : '' }}{{ d.error ? ' !' : '' }}
                     </option>
                   }
                 </select>
@@ -226,6 +226,7 @@ export class ConnectorFormComponent {
       address: addressSummary(this.protocol(), device['protocol_address']) ?? '',
       points: deviceRows(this.config(), index, this.catalog()).length,
       error: errors.some(p => p.startsWith(`/device/${index}/`) || p === `/device/${index}`),
+      disabled: device['enabled'] === false,
       state: states?.get(index),
     }));
   });

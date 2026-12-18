@@ -193,12 +193,13 @@ export function signInOf(address: Config | undefined): SignIn {
   return address?.['user'] !== undefined || address?.['password'] !== undefined || address?.['password_file'] !== undefined ? 'user' : 'anonymous';
 }
 
-/** The device's line: where it connects, then a few details, such as its security and type. */
+/** The device's line: where it connects, then a few details, such as Disabled, its security and type. */
 export function deviceLine(config: Config, d: number, catalog: LibraryCatalog | undefined): { address: string; details: string[] } {
   const protocol = config['connector']?.protocol ?? '';
   const device: Config = config['device']?.[d] ?? {};
   const address: Config = device['protocol_address'] ?? {};
-  const details: string[] = [];
+  // A disabled device (`enabled = false`) is kept in the file but not connected: said first.
+  const details: string[] = device['enabled'] === false ? ['Disabled'] : [];
   if (protocol === 'opcua') {
     const pair = pairOf(address) ?? pairOf(config['connection']);
     if (pair) {

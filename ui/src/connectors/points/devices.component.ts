@@ -12,6 +12,8 @@ export interface DeviceEntry {
   points: number;
   /** A field of the device or of its points has a problem. */
   error: boolean;
+  /** `enabled = false`: kept in the file, but not connected. */
+  disabled: boolean;
   /** With a gateway: what its child device last sent. */
   state?: DeviceState;
 }
@@ -36,8 +38,11 @@ export interface DeviceEntry {
             [attr.aria-selected]="d.index === selected()"
             (click)="$event.preventDefault(); select.emit(d.index)"
           >
-            {{ d.name || ('Device' | translate) + ' ' + (d.index + 1) }}
+            <span [class.text-muted]="d.disabled">{{ d.name || ('Device' | translate) + ' ' + (d.index + 1) }}</span>
             <span class="text-muted">({{ d.points }})</span>
+            @if (d.disabled) {
+              <span class="tag tag--default m-l-4">{{ 'Disabled' | translate }}</span>
+            }
             @if (d.error) {
               <i class="text-danger m-l-4" c8yIcon="exclamation-circle" role="img" [attr.aria-label]="'Has problems' | translate"></i>
             }
@@ -126,7 +131,10 @@ export class DeviceTabsComponent {
       @for (d of shown(); track d.index) {
         <button type="button" role="option" class="list-group-item text-left" [class.active]="d.index === selected()" [attr.aria-selected]="d.index === selected()" (click)="select.emit(d.index)">
           <span class="d-flex a-i-center">
-            <strong class="text-truncate">{{ d.name || ('Device' | translate) + ' ' + (d.index + 1) }}</strong>
+            <strong class="text-truncate" [class.text-muted]="d.disabled">{{ d.name || ('Device' | translate) + ' ' + (d.index + 1) }}</strong>
+            @if (d.disabled) {
+              <span class="tag tag--default m-l-4">{{ 'Disabled' | translate }}</span>
+            }
             @if (d.error) {
               <i class="text-danger m-l-4" c8yIcon="exclamation-circle" role="img" [attr.aria-label]="'Has problems' | translate"></i>
             }
