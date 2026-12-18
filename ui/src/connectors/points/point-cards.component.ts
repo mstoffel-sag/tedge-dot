@@ -4,7 +4,7 @@ import { gettext } from '@c8y/ngx-components/gettext';
 
 import type { Config } from '../../generated/config-builder';
 import type { NewKinds } from '../../shared/file-changes';
-import { type PointContext, hintFor, measurementNamesInForce } from '../../shared/in-force';
+import { type PointContext, hintFor, isGrouped, measurementNamesInForce } from '../../shared/in-force';
 import {
   type AlarmSpec,
   type CardKind,
@@ -39,7 +39,7 @@ import {
 } from '../../shared/point-meta';
 import { listText } from '../../shared/form-model';
 import { ChoiceMemories, SwitchMemory } from '../../shared/switch-memory';
-import { FormInputComponent, FormState, type InputOption } from '../form-parts';
+import { FormInputComponent, FormSectionComponent, FormState, type InputOption } from '../form-parts';
 import { AlarmFieldsComponent } from './alarm-fields.component';
 import { KINDS } from './points-table.component';
 
@@ -67,7 +67,7 @@ const EVENT_WHEN: Readonly<Record<Op, string>> = { ...WHEN, true: gettext('Becom
  */
 @Component({
   selector: 'tdot-point-cards',
-  imports: [AlarmFieldsComponent, CoreModule, FormInputComponent],
+  imports: [AlarmFieldsComponent, CoreModule, FormInputComponent, FormSectionComponent],
   template: `
     @if (isMethod()) {
       <div class="card m-b-8" [class.tdot-new]="added()?.kinds?.has('method')"><div class="card-block p-8">
@@ -75,7 +75,7 @@ const EVENT_WHEN: Readonly<Record<Op, string>> = { ...WHEN, true: gettext('Becom
         @if (added()?.kinds?.has('method')) {
           <span class="tag tag--warning m-l-8">{{ 'New' | translate }}</span>
         }
-        <span class="text-muted m-l-8">{{ 'Called from Cumulocity' | translate }}</span>
+        <span class="text-muted m-l-8">{{ 'Called from Cumulocity with a c8y_CallMethod operation' | translate }}</span>
       </div></div>
     } @else {
       <div class="row d-flex flex-wrap">
@@ -84,7 +84,7 @@ const EVENT_WHEN: Readonly<Record<Op, string>> = { ...WHEN, true: gettext('Becom
         <div [class]="measurement().on || only() ? 'col-xs-12' : cardColumns">
           <div class="card m-b-8" [class.tdot-new]="added()?.kinds?.has('measurement')"><div class="card-block p-8">
             <div class="d-flex a-i-center gap-8" [class.hidden]="!!only()">
-              <label class="c8y-switch" [title]="measurement().available ? '' : ('Not a number or a boolean' | translate)">
+              <label class="c8y-switch" [title]="measurement().available ? '' : ((measurement().reason ?? 'Not a number or a boolean') | translate)">
                 <input type="checkbox" [checked]="measurement().on" [disabled]="readonly() || !measurement().available" (change)="toggle('measurement', $any($event.target).checked)" />
                 <span></span>
                 <span><i class="m-r-4" [c8yIcon]="kinds.measurement.icon"></i>{{ 'Measurement' | translate }}</span>
@@ -95,6 +95,9 @@ const EVENT_WHEN: Readonly<Record<Op, string>> = { ...WHEN, true: gettext('Becom
             </div>
             @if (measurement().on && measurement().implicit && !only()) {
               <p class="text-muted small m-t-4 m-b-0">{{ 'On by default' | translate }}</p>
+            }
+            @if (!measurement().on && measurement().reason; as reason) {
+              <p class="text-muted small m-t-4 m-b-0">{{ reason | translate }}</p>
             }
             @if (measurement().on) {
               <div class="row d-flex flex-wrap" [class.m-t-8]="!only()">
@@ -131,6 +134,7 @@ const EVENT_WHEN: Readonly<Record<Op, string>> = { ...WHEN, true: gettext('Becom
                 [whenOptions]="alarmWhen(a)"
                 [when]="a.when.op"
                 [first]="i === 0"
+                [foldKey]="base() + '/meta/alarm/' + i + '/advanced'"
                 [removable]="alarms().length > 1"
                 [isNew]="isNew('alarm', alarms(), a)"
                 [readonly]="readonly()"
@@ -183,13 +187,20 @@ const EVENT_WHEN: Readonly<Record<Op, string>> = { ...WHEN, true: gettext('Becom
                   }
                 }
                 <tdot-input [label]="'Text' | translate" [value]="e.text" [placeholder]="eventDefaults(id(), e.when).text" [readonly]="readonly()" columns="col-xs-12 col-sm-8" (valueChange)="setEvent(i, { text: $any($event) })" />
-                <tdot-input [label]="'Type' | translate" [value]="e.type" [placeholder]="eventDefault().type" [readonly]="readonly()" [columns]="fieldColumns" (valueChange)="setEvent(i, { type: $any($event) })" />
                 <div [class]="fieldColumns">
                   <label class="c8y-checkbox m-t-24">
                     <input type="checkbox" [checked]="!!e.every" [disabled]="readonly()" (change)="setEvent(i, { every: $any($event.target).checked || undefined })" />
                     <span></span>
                     <span>{{ 'Every sample' | translate }}</span>
                   </label>
+                </div>
+                <!-- The rarely set type, in the card's Advanced fold: open while the event sets one. -->
+                <div class="col-xs-12">
+                  <tdot-section [key]="base() + '/meta/event/' + i + '/advanced'" title="Advanced" [detail]="e.type === undefined ? 'Type' : ''" [defaultOpen]="e.type !== undefined">
+                    <div class="row d-flex flex-wrap">
+                      <tdot-input [label]="'Type' | translate" [value]="e.type" [placeholder]="eventDefault().type" [readonly]="readonly()" [columns]="fieldColumns" (valueChange)="setEvent(i, { type: $any($event) })" />
+                    </div>
+                  </tdot-section>
                 </div>
                 <!-- Skipped, or never or always raised: it doesn't keep the file from being installed. -->
                 @if (e.problem ?? e.warning; as text) {
@@ -222,6 +233,9 @@ const EVENT_WHEN: Readonly<Record<Op, string>> = { ...WHEN, true: gettext('Becom
             </div>
             @if (parameter().on && parameter().implicit && !only()) {
               <p class="text-muted small m-t-4 m-b-0">{{ 'On because access is' | translate }} {{ point()['access'] }}</p>
+            }
+            @if (parameter().on && !parameter().writable) {
+              <p class="text-muted small m-t-4 m-b-0">{{ 'Cumulocity shows its value read-only.' | translate }}</p>
             }
             @if (parameter().on && paths().length) {
               <p class="small m-t-4 m-b-0">
@@ -328,7 +342,12 @@ export class PointCardsComponent {
   }
 
   nameHint(key: 'type' | 'fragment' | 'series'): string | undefined {
-    return this.ownNames()[key] === undefined ? hintFor(this.names()[key]) : undefined;
+    if (this.ownNames()[key] !== undefined) {
+      return undefined;
+    }
+    const inForce = this.names()[key];
+    // In single output the gateway's measurement flow names what the point leaves open.
+    return inForce.source === 'default' && !isGrouped(this.context().config) ? "The gateway's ot-measurement settings apply" : hintFor(inForce);
   }
 
   /**

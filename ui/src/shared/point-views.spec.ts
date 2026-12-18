@@ -233,6 +233,13 @@ describe('the device line', () => {
     });
   });
 
+  it('says Disabled first for a device with enabled = false', () => {
+    const config = structuredClone(FILE);
+    config['device'][0]['enabled'] = false;
+    expect(deviceLine(config, 0, catalog).details[0]).toBe('Disabled');
+    expect(deviceLine(FILE, 0, catalog).details).not.toContain('Disabled');
+  });
+
   it('says No security for the policy None', () => {
     const config = structuredClone(FILE);
     config['device'][0]['protocol_address'] = { endpoint: 'opc.tcp://127.0.0.1:4840/', security_policy: 'None', security_mode: 'none' };

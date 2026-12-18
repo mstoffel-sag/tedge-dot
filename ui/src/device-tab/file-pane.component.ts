@@ -15,7 +15,8 @@ import type { Draft } from '../shared/drafts';
 import { type VersionChanges, installedOf, versionChanges } from '../shared/file-changes';
 import { type FileCheckOptions, checkFile } from '../shared/file-checks';
 import { declaresConnectionAlarm } from '../shared/connection-alarm';
-import { deviceNameClashes, effectiveServiceName, offlineSince, serviceNameClash, versionWarnings } from '../shared/gateway-checks';
+import { packagedLibraries } from '../shared/libraries';
+import { declaresFirstLibrary, deviceNameClashes, effectiveServiceName, offlineSince, serviceNameClash, versionWarnings } from '../shared/gateway-checks';
 import { type GatewayFile, draftIsInstalled, readsOnDiscard } from '../shared/gateway-files';
 import { type Confirmation, type InstallResult, type Step, followPending, install } from '../shared/install-flow';
 import { measurementChanges } from '../shared/measurement-changes';
@@ -36,6 +37,9 @@ type View = 'form' | 'toml' | 'changes' | 'history';
 
 /** How long a step may run before the pane says that it waits for the gateway, in milliseconds. */
 const SLOW_AFTER = 15_000;
+
+/** The libraries the packages install, which need no declaring. */
+const PACKAGED = packagedLibraries();
 
 /**
  * The selected file of a gateway's OT connectors tab: its status, path and service, the editor's
@@ -601,7 +605,7 @@ export class FilePaneComponent {
   /** What the change started from: the draft's base, else the gateway's content. */
   readonly base = computed(() => this.file().draft?.base ?? this.gatewayText() ?? '');
   /** Whether the gateway has no file to compare with: a new file, or one Not on gateway. */
-  private readonly noGatewayFile = computed(() => ['new', 'missing'].includes(this.file().status.kind));
+  private readonly noGatewayFile = computed(() => this.file().status.kind === 'new' || !!this.file().absent);
   /** What Changes and Install compare the change with: the gateway's content now, else the base; nothing for a file not on the gateway. */
   readonly before = computed(() => (this.noGatewayFile() ? '' : (this.gatewayText() ?? this.base())));
   /** What the form marks as not installed yet: the differences from the gateway's content. A file not on the gateway has no marks. */
@@ -642,10 +646,8 @@ export class FilePaneComponent {
   });
   readonly versionNotes = computed(() => {
     const f = this.file().file;
-    const first =
-      f.kind === 'library' &&
-      this.file().status.kind === 'new' &&
-      !this.files.files().some(o => o.file.kind === 'library' && o.file.protocol === f.protocol && o.status.kind !== 'new');
+    const onTab = this.files.files().map(o => ({ file: o.file, isNew: o.status.kind === 'new' }));
+    const first = declaresFirstLibrary(f, this.checks().config, onTab, PACKAGED);
     return versionWarnings(this.device(), { firstLibraryOfProtocol: first, connectionAlarm: f.kind === 'connector' && declaresConnectionAlarm(this.checks().config) });
   });
   /** The file a change was uploaded from. */
@@ -1020,8 +1022,8 @@ export class FilePaneComponent {
         device: this.device(),
         fixed: f.file,
         existing: this.files.files().map(o => o.file.type),
-        onCreated: (text: string, source?: { entryId: string; name: string }) => {
-          this.files.saveDraft(f.file.type, { text, base: '', started: new Date().toISOString(), kind: f.file.kind, protocol: f.file.protocol, isNew: true, source });
+        onCreated: (text: string, source?: { entryId: string; name: string }, _file?: unknown, uploaded?: string) => {
+          this.files.saveDraft(f.file.type, { text, base: '', started: new Date().toISOString(), kind: f.file.kind, protocol: f.file.protocol, isNew: true, source, uploaded });
           this.text.set(text);
         },
       },

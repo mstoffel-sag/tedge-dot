@@ -166,7 +166,7 @@ type TableRow = PointView & { search: string };
               [class.tdot-row-changed]="changedKeys().has(context.item.key)"
             >
               @if (context.item.library) {
-                <i class="m-r-4 text-muted" [c8yIcon]="'book'" [title]="(context.item.inherited ? 'From ' : 'Overrides ') + context.item.library"></i>
+                <i class="m-r-4 text-muted" [c8yIcon]="'book'" aria-hidden="true"></i>
               }
               <span class="min-width-0">
                 <span class="d-block text-truncate" [class.text-muted]="context.item.disabled" [title]="context.item.id">
@@ -188,6 +188,9 @@ type TableRow = PointView & { search: string };
                     }
                     @if (context.item.disabled) {
                       <span>{{ 'Disabled' | translate }}</span>
+                    }
+                    @if (context.item.library) {
+                      <span class="text-truncate" [title]="context.item.library">{{ (context.item.inherited ? 'From' : 'Overrides') | translate }} {{ context.item.library }}</span>
                     }
                   </span>
                 </small>

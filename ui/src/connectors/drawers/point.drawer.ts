@@ -4,6 +4,7 @@ import { CoreModule } from '@c8y/ngx-components';
 import { gettext } from '@c8y/ngx-components/gettext';
 
 import { SCHEMA, getAt, protocolInfo, setAt, type Config } from '../../generated/config-builder';
+import { POLICIES } from '../../generated/form-options';
 import { newKinds } from '../../shared/file-changes';
 import { displayValue, exampleIn, extraKeys } from '../../shared/form-model';
 import { type PointContext, deviceTypeInForce, hintFor, isGrouped, libraryValue, pollInterval, samplingInterval } from '../../shared/in-force';
@@ -30,7 +31,7 @@ const FIELD_KEYS = [
   'id', 'datatype', 'unit', 'access', 'address', 'meta', 'subscribe', 'poll_interval', 'sampling_interval', 'report', 'grouping',
   'name', 'description', 'enabled', 'transform', 'map', 'mode', 'endianness', 'word_order', 'sample',
 ];
-const ADVANCED_KEYS = ['name', 'enabled', 'description', 'transform', 'endianness', 'word_order', 'sample', 'map'];
+const ADVANCED_KEYS = ['name', 'enabled', 'description', 'transform', 'mode', 'endianness', 'word_order', 'sample', 'map', 'grouping/by', 'grouping/window'];
 /** The key the drawer shows first, with Browse. */
 const NODE_KEY = ['node_id'];
 const READ_BY: InputOption[] = [
@@ -152,7 +153,7 @@ const READ_BY: InputOption[] = [
                   }
                 }
 
-                <tdot-section [key]="base() + '/advanced'" title="Advanced" [detail]="advancedOpen() ? '' : 'Name, scaling, value map'" [defaultOpen]="advancedOpen()">
+                <tdot-section [key]="base() + '/advanced'" title="Advanced" [detail]="advancedOpen() ? '' : 'Name, scaling, value map, value mode'" [defaultOpen]="advancedOpen()">
                   <div class="row d-flex flex-wrap">
                     <tdot-field [path]="base() + '/name'" [label]="'Name' | translate" [readonly]="readonly()" />
                     <tdot-field [path]="base() + '/enabled'" [label]="'Enabled' | translate" kind="toggle" [fallback]="enabledByDefault()" [readonly]="readonly()" />
@@ -163,8 +164,15 @@ const READ_BY: InputOption[] = [
                       <tdot-field [path]="base() + '/endianness'" [label]="'Byte order' | translate" kind="choice" [options]="byteOrders" [readonly]="readonly()" />
                       <tdot-field [path]="base() + '/word_order'" [label]="'Word order' | translate" kind="choice" [options]="byteOrders" [readonly]="readonly()" />
                     }
+                    @if (!method()) {
+                      <tdot-field [path]="base() + '/mode'" [label]="'Value mode' | translate" kind="choice" [options]="modes" [placeholder]="'As the device' | translate" [readonly]="readonly()" />
+                    }
                     @if (grouped()) {
                       <tdot-field [path]="base() + '/sample'" [label]="'Publish samples' | translate" kind="toggle" [fallback]="samplesByDefault()" [hint]="samplesHint()" [readonly]="readonly()" />
+                      <tdot-field [path]="base() + '/grouping/by'" [label]="'Group by' | translate" kind="choice" [options]="policies" [placeholder]="'As the device' | translate" [readonly]="readonly()" />
+                      @if (state.value(base() + '/grouping/by') === 'frame') {
+                        <tdot-field [path]="base() + '/grouping/window'" [label]="'Window' | translate" example="500ms" [readonly]="readonly()" />
+                      }
                     }
                   </div>
                   @if (r.point['map'] !== undefined) {
@@ -254,6 +262,8 @@ export class PointDrawerComponent extends SettingsDrawer implements OnInit {
   readonly datatypes = POINT.datatype.enum as string[];
   readonly accesses = POINT.access.enum as string[];
   readonly byteOrders = POINT.endianness.enum as string[];
+  readonly modes = POINT.mode.enum as string[];
+  readonly policies = POLICIES.map(p => p.id);
   readonly readByOptions = READ_BY;
   readonly cyclicOnly = READ_BY.slice(1);
 
