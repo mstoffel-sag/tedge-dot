@@ -13,7 +13,7 @@ import type { ManagedFile } from '../shared/naming';
 import { AddFileComponent, type EntrySource } from './add-file.component';
 import { FilePaneComponent } from './file-pane.component';
 import { GatewayFilesService } from './gateway-files.service';
-import { statusLabel } from './labels';
+import { listLabel } from './labels';
 
 /** Marks the navigations by which the tab puts the open file into the address. */
 const OWN_ADDRESS = 'tdot-own-address';
@@ -265,7 +265,7 @@ export class DeviceTabComponent implements OnInit {
   }
 
   listStatus(f: GatewayFile): string {
-    return f.changes.length && f.status.kind !== 'installing' ? `${f.changes.length} ${f.changes.length === 1 ? 'change' : 'changes'}` : statusLabel(f.status);
+    return listLabel(f.status, f.changes.length, this.files.installing() === f.file.type);
   }
 
 }
